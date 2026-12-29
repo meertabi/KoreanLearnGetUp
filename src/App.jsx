@@ -1,7 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { lessons, roadmap, vocabulary, practiceQuestions, resources } from './data.js';
+import {
+  lessons,
+  roadmap,
+  vocabulary,
+  practiceQuestions,
+  resources,
+  dailyPlan,
+  interviewPhrases,
+  aiModels,
+  oerModules,
+} from './data.js';
 import AuthView from './AuthView.jsx';
 import {
   auth,
@@ -23,8 +33,11 @@ import {
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: 'home', path: 'dashboard' },
   { id: 'lessons', label: 'Lessons', icon: 'book', path: 'lessons' },
+  { id: 'daily', label: '56-day plan', icon: 'calendar', path: 'daily' },
   { id: 'practice', label: 'Practice', icon: 'target', path: 'practice' },
-  { id: 'roadmap', label: '8-week plan', icon: 'calendar', path: 'roadmap' },
+  { id: 'interview', label: 'Interview', icon: 'hardhat', path: 'interview' },
+  { id: 'tutor', label: 'AI Tutor', icon: 'sparkles', path: 'tutor' },
+  { id: 'roadmap', label: '8-week map', icon: 'calendar', path: 'roadmap' },
   { id: 'resources', label: 'Resources', icon: 'library', path: 'resources' },
 ];
 
@@ -40,6 +53,7 @@ const DEFAULT_PROGRESS = {
   streak: 1,
   lastStudy: null,
   weekChecks: {},
+  dayChecks: {},
   quizBest: 0,
   knownCards: [],
 };
@@ -109,6 +123,9 @@ function Icon({ name, size = 20, className = '' }) {
     menu: <path d="M4 7h16M4 12h16M4 17h16"/>,
     plus: <path d="M12 5v14M5 12h14"/>,
     trash: <><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/></>,
+    chat: <><path d="M21 12a8 8 0 0 1-8 8H5l-3 2 1-5a9 9 0 1 1 18-5z"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></>,
+    send: <><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></>,
+    lock: <><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></>,
   };
   return <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] || paths.sparkles}</svg>;
 }
@@ -181,7 +198,7 @@ function Topbar({ view, theme, cycleTheme, navigate, progress, user, profile, on
 
 function BottomNav({ view, navigate }) {
   return <nav className="bottom-nav" aria-label="Mobile navigation">
-    {NAV_ITEMS.map(item => <button key={item.id} className={view === item.id || (view === 'lesson' && item.id === 'lessons') ? 'active' : ''} onClick={() => navigate(item.path)}><Icon name={item.icon} size={21} /><span>{item.label === '8-week plan' ? 'Plan' : item.label}</span></button>)}
+    {NAV_ITEMS.map(item => <button key={item.id} className={view === item.id || (view === 'lesson' && item.id === 'lessons') ? 'active' : ''} onClick={() => navigate(item.path)}><Icon name={item.icon} size={21} /><span>{{ '8-week map': 'Map', '56-day plan': '56 days', 'AI Tutor': 'AI Tutor', 'Interview': 'Interview' }[item.label] || item.label}</span></button>)}
   </nav>;
 }
 
@@ -312,11 +329,12 @@ function QuizRunner({ session, onExit, onRestart, onFinish, speak }) {
   const [checked, setChecked] = useState(false);
   const [answers, setAnswers] = useState([]);
   const [finished, setFinished] = useState(false);
-  const [seconds, setSeconds] = useState(600);
+  const [seconds, setSeconds] = useState(session.duration || (type === 'all' ? 3000 : type === 'reading' || type === 'listening' ? 1500 : 600));
   const [showHint, setShowHint] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
   const current = questions[index];
   const correctCount = answers.filter(answer => answer.correct).length;
+  const finishRef = useRef(false);
 
   useEffect(() => {
     if (finished) return undefined;
@@ -325,11 +343,12 @@ function QuizRunner({ session, onExit, onRestart, onFinish, speak }) {
   }, [finished]);
 
   useEffect(() => {
-    if (seconds === 0 && !finished) {
+    if (seconds === 0 && !finished && !finishRef.current) {
+      finishRef.current = true;
       setFinished(true);
-      onFinish(correctCount, questions.length);
+      onFinish(answers.filter(answer => answer.correct).length, questions.length);
     }
-  }, [seconds, finished]);
+  }, [seconds, finished, answers, onFinish, questions.length]);
 
   const checkAnswer = () => {
     if (selected === null || checked) return;
@@ -341,6 +360,7 @@ function QuizRunner({ session, onExit, onRestart, onFinish, speak }) {
 
   const nextQuestion = () => {
     if (index === questions.length - 1) {
+      finishRef.current = true;
       setFinished(true);
       onFinish(correctCount, questions.length);
       return;
@@ -354,10 +374,10 @@ function QuizRunner({ session, onExit, onRestart, onFinish, speak }) {
 
   if (finished) {
     const score = Math.round((correctCount / questions.length) * 100);
-    return <div className="view quiz-finish"><div className="finish-card glass"><span className="finish-icon"><Icon name={score >= 70 ? 'sparkles' : 'target'} size={30} /></span><div className="eyebrow">PRACTICE COMPLETE</div><h1>{score >= 70 ? 'Shabash! Achha kaam.' : 'Achhi shuruat — review karein.'}</h1><p>{type === 'listening' ? 'Listening' : type === 'reading' ? 'Reading' : 'Mini mock'} set ka score</p><ProgressRing value={score} size={150} label="score" /><div className="finish-score"><strong>{correctCount}/{questions.length}</strong><span>correct answers</span></div><div className="finish-actions"><button className="btn btn-primary" onClick={onRestart}><Icon name="rotate" size={17} /> Dobara practice</button><button className="btn btn-secondary" onClick={onExit}>Practice menu</button></div><p className="finish-note">Yeh original learning questions hain, official EPS-TOPIK questions nahi. Options learning language mein hain; official CBT mein Korean options honge.</p></div></div>;
+    return <div className="view quiz-finish"><div className="finish-card glass"><span className="finish-icon"><Icon name={score >= 70 ? 'sparkles' : 'target'} size={30} /></span><div className="eyebrow">PRACTICE COMPLETE</div><h1>{score >= 70 ? 'Shabash! Achha kaam.' : 'Achhi shuruat — review karein.'}</h1><p>{type === 'listening' ? 'Listening' : type === 'reading' ? 'Reading' : 'Full EPS mock'} set ka score</p><ProgressRing value={score} size={150} label="score" /><div className="finish-score"><strong>{correctCount}/{questions.length}</strong><span>correct answers</span></div><div className="finish-actions"><button className="btn btn-primary" onClick={onRestart}><Icon name="rotate" size={17} /> Dobara practice</button><button className="btn btn-secondary" onClick={onExit}>Practice menu</button></div><p className="finish-note">Yeh original learning questions hain, official EPS-TOPIK questions nahi. Options learning language mein hain; official CBT mein Korean options honge.</p></div></div>;
   }
 
-  return <div className="view quiz-view"><div className="quiz-topbar"><button className="back-link" onClick={onExit}><Icon name="back" size={17} /> Exit</button><div><span className="eyebrow">{type === 'listening' ? 'LISTENING PRACTICE' : type === 'reading' ? 'READING PRACTICE' : 'MINI MOCK'}</span><strong>Question {index + 1} of {questions.length}</strong></div><span className={`timer-pill ${seconds < 60 ? 'urgent' : ''}`}><Icon name="clock" size={16} /> {formatTime(seconds)}</span></div><div className="quiz-progress"><span style={{ width: `${((index + (checked ? 1 : 0)) / questions.length) * 100}%` }} /></div>
+  return <div className="view quiz-view"><div className="quiz-topbar"><button className="back-link" onClick={onExit}><Icon name="back" size={17} /> Exit</button><div><span className="eyebrow">{type === 'listening' ? 'LISTENING PRACTICE' : type === 'reading' ? 'READING PRACTICE' : 'FULL EPS MOCK'}</span><strong>Question {index + 1} of {questions.length}</strong></div><span className={`timer-pill ${seconds < 60 ? 'urgent' : ''}`}><Icon name="clock" size={16} /> {formatTime(seconds)}</span></div><div className="quiz-progress"><span style={{ width: `${((index + (checked ? 1 : 0)) / questions.length) * 100}%` }} /></div>
     <section className="question-card glass"><div className="question-meta"><span className="status-badge">{current.type === 'listening' ? '듣기 · Listening' : '읽기 · Reading'}</span><button className="text-button" onClick={() => setShowHint(!showHint)}>{showHint ? 'Hide hint' : 'Need a hint?'}</button></div>{showHint && <div className="hint-box"><Icon name="sparkles" size={17} /><span>Pehle Korean text ko dhyan se padho / suno. Numbers, time aur safety words par khas dhyan do.</span></div>}
       {current.type === 'listening' ? <div className="listening-card"><button className="listen-main" onClick={() => speak(current.text)}><span className="listen-icon"><Icon name="headphones" size={28} /></span><span><strong>Audio suniye</strong><small>Browser Korean pronunciation use karta hai</small></span><Icon name="play" size={20} /></button>{(showTranscript || checked) && <div className="transcript"><span>TRANSCRIPT</span><p className="korean-text">{current.text}</p><button className="text-button" onClick={() => speak(current.text)}><Icon name="volume" size={15} /> Dobara suno</button></div>}</div> : <div className="reading-passage"><span className="passage-label">READ THE SENTENCE</span><p className="korean-text">{current.text}</p></div>}
       <h2 className="question-prompt">{current.question}</h2><div className="options-list">{current.options.map((option, optionIndex) => { const isCorrect = optionIndex === current.answer; const isSelected = selected === optionIndex; const state = checked ? isCorrect ? 'correct' : isSelected ? 'wrong' : '' : isSelected ? 'selected' : ''; return <button key={option} className={`option-button ${state}`} disabled={checked} onClick={() => setSelected(optionIndex)}><span className="option-letter">{String.fromCharCode(65 + optionIndex)}</span><span className="option-text">{option}</span>{checked && isCorrect && <Icon name="check" size={19} />}{checked && isSelected && !isCorrect && <Icon name="x" size={19} />}</button>; })}</div>
@@ -396,7 +416,8 @@ function Practice({ progress, navigate, speak, onFinishQuiz, onKnown, notify }) 
   const startQuiz = type => {
     const selectedQuestions = type === 'all' ? practiceQuestions : practiceQuestions.filter(question => question.type === type);
     const questions = prepareQuestions(selectedQuestions);
-    setSession({ id: Date.now(), type, questions });
+    const duration = type === 'all' ? 3000 : type === 'reading' || type === 'listening' ? 1500 : 600;
+    setSession({ id: Date.now(), type, questions, duration });
   };
   const finishQuiz = (correct, total) => {
     const score = Math.round((correct / total) * 100);
@@ -404,30 +425,141 @@ function Practice({ progress, navigate, speak, onFinishQuiz, onKnown, notify }) 
   };
   if (session) return <QuizRunner key={session.id} session={session} onExit={() => setSession(null)} onRestart={() => startQuiz(session.type)} onFinish={finishQuiz} speak={speak} />;
   if (cardsOpen) return <Flashcards progress={progress} onKnown={onKnown} notify={notify} />;
-  return <div className="view"><PageHeader eyebrow="PRACTICE LAB" title="Practice banaiye aapki strength" description="Original mini questions, listening drills aur flashcards. Apni weakness pe kaam karein." action={<span className="header-count">{practiceQuestions.length} questions</span>} />
-    <div className="practice-grid"><button className="practice-option glass" onClick={() => startQuiz('reading')}><span className="practice-option-icon blue"><Icon name="book" size={25} /></span><span className="eyebrow">READING</span><h3>Reading drills</h3><p>Signs, sentences aur short text par 10 original questions.</p><span className="practice-option-footer">10 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => startQuiz('listening')}><span className="practice-option-icon purple"><Icon name="headphones" size={25} /></span><span className="eyebrow">LISTENING</span><h3>Listening drills</h3><p>Browser audio ke saath 10 short conversations.</p><span className="practice-option-footer">10 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option featured glass" onClick={() => startQuiz('all')}><span className="practice-option-icon orange"><Icon name="target" size={25} /></span><span className="eyebrow">MINI MOCK</span><h3>20-question mock</h3><p>Reading + listening ka timed mix. Apna best score track karein.</p><span className="practice-option-footer">10 min timer <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => setCardsOpen(true)}><span className="practice-option-icon green"><Icon name="layers" size={25} /></span><span className="eyebrow">FLASHCARDS</span><h3>Word review</h3><p>{vocabulary.length} daily, work, safety aur civil words.</p><span className="practice-option-footer">Open deck <Icon name="arrow" size={17} /></span></button></div>
-    <div className="practice-bottom-grid"><section className="glass score-card"><div className="card-heading"><div><span className="eyebrow">YOUR PROGRESS</span><h3>Best mini mock score</h3></div><ProgressRing value={progress.quizBest || 0} size={82} label="best" /></div><p>Har attempt ke baad score save hota hai. Galat questions ka explanation dobara padhein.</p><button className="text-button" onClick={() => startQuiz('all')}>Mock test shuru karein <Icon name="arrow" size={16} /></button></section><section className="glass official-note"><span className="focus-icon"><Icon name="shield" size={22} /></span><div><span className="eyebrow">IMPORTANT</span><h3>Official practice bhi zaroori</h3><p>Is website ke questions original learning practice hain; options Roman Urdu/English mein hain. Real exam format ke liye HRD Korea ke official open tests use karein.</p><button className="text-button" onClick={() => navigate('resources')}>Official resources <Icon name="external" size={15} /></button></div></section></div>
+  return <div className="view"><PageHeader eyebrow="PRACTICE LAB" title="Practice banaiye aapki strength" description="20 reading + 20 listening original practice questions, timed full mock aur flashcards." action={<span className="header-count">{practiceQuestions.length} questions</span>} />
+    <div className="practice-grid"><button className="practice-option glass" onClick={() => startQuiz('reading')}><span className="practice-option-icon blue"><Icon name="book" size={25} /></span><span className="eyebrow">READING</span><h3>Reading drills</h3><p>Signs, sentences aur short text par 20 original questions · 25 min.</p><span className="practice-option-footer">20 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => startQuiz('listening')}><span className="practice-option-icon purple"><Icon name="headphones" size={25} /></span><span className="eyebrow">LISTENING</span><h3>Listening drills</h3><p>Browser audio ke saath 20 short conversations · 25 min.</p><span className="practice-option-footer">20 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option featured glass" onClick={() => startQuiz('all')}><span className="practice-option-icon orange"><Icon name="target" size={25} /></span><span className="eyebrow">FULL EPS MOCK</span><h3>40-question mock</h3><p>20 reading + 20 listening ka timed mix. Official format ke mutabiq 50 minutes.</p><span className="practice-option-footer">50 min timer <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => setCardsOpen(true)}><span className="practice-option-icon green"><Icon name="layers" size={25} /></span><span className="eyebrow">FLASHCARDS</span><h3>Word review</h3><p>{vocabulary.length} daily, work, safety aur civil words.</p><span className="practice-option-footer">Open deck <Icon name="arrow" size={17} /></span></button></div>
+    <div className="practice-bottom-grid"><section className="glass score-card"><div className="card-heading"><div><span className="eyebrow">YOUR PROGRESS</span><h3>Best full mock score</h3></div><ProgressRing value={progress.quizBest || 0} size={82} label="best" /></div><p>Har attempt ke baad score save hota hai. Galat questions ka explanation dobara padhein.</p><button className="text-button" onClick={() => startQuiz('all')}>Mock test shuru karein <Icon name="arrow" size={16} /></button></section><section className="glass official-note"><span className="focus-icon"><Icon name="shield" size={22} /></span><div><span className="eyebrow">IMPORTANT</span><h3>Official practice bhi zaroori</h3><p>Is website ke questions original learning practice hain; options Roman Urdu/English mein hain. Real exam format ke liye HRD Korea ke official open tests use karein.</p><button className="text-button" onClick={() => navigate('resources')}>Official resources <Icon name="external" size={15} /></button></div></section></div>
   </div>;
 }
 
 function Roadmap({ progress, navigate, onToggleWeek }) {
   const completedWeeks = Object.values(progress.weekChecks || {}).filter(Boolean).length;
   const nextLesson = lessons.find(lesson => !(progress.completed || []).includes(lesson.id)) || lessons[0];
-  return <div className="view"><PageHeader eyebrow="8-WEEK ACCELERATOR" title="Apka 2-month road map" description="Har week ek clear goal. Roz 30–60 minute, consistent practice — result automatic milega." action={<div className="roadmap-progress"><ProgressRing value={Math.round((completedWeeks / 8) * 100)} size={82} label="weeks" /></div>} />
+  return <div className="view"><PageHeader eyebrow="8-WEEK ACCELERATOR" title="Apka 2-month road map" description="Har week ek clear goal. Roz 30–60 minute, consistent practice ke saath apni progress track karein." action={<div className="roadmap-progress"><ProgressRing value={Math.round((completedWeeks / 8) * 100)} size={82} label="weeks" /></div>} />
     <div className="roadmap-banner glass"><span className="focus-icon"><Icon name="calendar" size={23} /></span><div><strong>Abhi aap Week {nextLesson.week} par hain</strong><p>{roadmap[nextLesson.week - 1].roman} · {nextLesson.title}</p></div><button className="btn btn-primary" onClick={() => navigate(`lesson/${nextLesson.id}`)}>Continue <Icon name="arrow" size={16} /></button></div>
     <div className="roadmap-list">{roadmap.map(week => { const lesson = lessons.find(item => item.week === week.week); const checks = progress.weekChecks || {}; const weekDone = checks[`week-${week.week}`] || week.tasks.every((_, index) => checks[`${week.week}-${index}`]); const isCurrent = week.week === nextLesson.week; return <section key={week.week} className={`roadmap-week glass ${isCurrent ? 'current' : ''} ${weekDone ? 'done' : ''}`}><div className="week-number"><span>{weekDone ? <Icon name="check" size={22} /> : String(week.week).padStart(2, '0')}</span><small>WEEK</small></div><div className="week-content"><div className="week-title-row"><div><span className="eyebrow">{isCurrent ? 'CURRENT WEEK' : `WEEK ${week.week}`}</span><h3>{week.title}</h3><p>{week.roman}</p></div>{lesson && <button className="text-button" onClick={() => navigate(`lesson/${lesson.id}`)}>Lesson <Icon name="arrow" size={15} /></button>}</div><div className="task-list">{week.tasks.map((task, index) => { const key = `${week.week}-${index}`; const checked = Boolean(checks[key]); return <button key={task} className={`task-row ${checked ? 'checked' : ''}`} onClick={() => onToggleWeek(key)} aria-pressed={checked}><span className="task-checkbox">{checked && <Icon name="check" size={14} />}</span><span>{task}</span></button>; })}</div><button className={`week-complete-button ${weekDone ? 'done' : ''}`} onClick={() => onToggleWeek(`week-${week.week}`)}><Icon name={weekDone ? 'rotate' : 'check'} size={15} />{weekDone ? 'Week mark as pending' : 'Mark week complete'}</button></div></section>; })}</div>
     <div className="info-banner"><Icon name="sparkles" /><div><strong>Consistency beats intensity</strong><p>Roz thoda practice karein. Agar ek din miss ho jaye to agle din se wapas shuru karein — streak todna mat.</p></div></div>
   </div>;
 }
 
-function Resources({ notify }) {
+function Resources() {
   const [query, setQuery] = useState('');
   const visible = resources.filter(resource => `${resource.title} ${resource.description} ${resource.tag}`.toLowerCase().includes(query.toLowerCase()));
+  const visibleModules = oerModules.filter(module => `${module.title} ${module.source} ${module.note}`.toLowerCase().includes(query.toLowerCase()));
   return <div className="view"><PageHeader eyebrow="CURATED RESOURCES" title="Official + open learning library" description="Duniya bhar ke free resources, official Korean material aur Pakistan ke official EPS links — ek jagah." action={<label className="search-box"><Icon name="search" size={17} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search resources…" aria-label="Search resources" /></label>} />
-    <div className="resource-notice glass"><Icon name="shield" size={23} /><div><strong>Official material pehle, shortcuts nahi</strong><p>HRD Korea textbook KOGL license ke tahat diya jata hai. Is website ne uska content copy nahi kiya; official downloads ke links diye hain. Practice questions original hain.</p></div></div>
+    <div className="resource-notice glass"><Icon name="shield" size={23} /><div><strong>Official material pehle, shortcuts nahi</strong><p>HRD Korea ka official textbook page KOGL Type 3 (attribution + no derivatives) batata hai; is website ne uska content adapt nahi kiya, sirf official links diye hain. Iowa OER ke liye CC BY-NC 4.0 attribution/noncommercial terms rakhe hain. YSK aur doosre resources ke item-level licenses check karein. Practice questions original hain.</p></div></div>
     <div className="resource-grid">{visible.map(resource => <a className="resource-card glass" key={resource.url} href={resource.url} target="_blank" rel="noreferrer"><div className="resource-card-top"><span className={`resource-icon ${resource.kind.toLowerCase()}`}><Icon name={resource.kind === 'Audio' ? 'headphones' : resource.kind === 'Tool' ? 'layers' : resource.kind === 'Official' ? 'shield' : 'book'} size={22} /></span><span className="resource-kind">{resource.kind}</span><Icon name="external" size={17} /></div><h3>{resource.title}</h3><p>{resource.description}</p><span className="resource-tag">{resource.tag}</span></a>)}</div>
-    {visible.length === 0 && <div className="empty-state glass"><Icon name="search" size={28} /><h3>Kuch nahi mila</h3><p>Doosra search term try karein.</p></div>}
+    <section className="study-library"><div className="dashboard-section-heading"><div><div className="eyebrow">RESOURCE-BASED STUDY MATERIAL</div><h2>Original notes, real sources</h2><p>Har module ke saath source, license aur practice prompts — sirf link library nahi.</p></div><span className="header-count">{visibleModules.length} modules</span></div><div className="module-grid">{visibleModules.map(module => <details className="module-card glass" key={module.id}><summary><span><strong>{module.title}</strong><small>{module.license}</small></span><Icon name="down" size={18} /></summary><div className="module-body"><p className="module-source">{module.source}</p><p>{module.note}</p>{module.items.map(item => <div className="module-item" key={item.heading}><h4>{item.heading}</h4><p>{item.body}</p>{item.ko && <div className="module-example"><strong>{item.ko}</strong>{item.roman && <span>{item.roman}</span>}{item.urdu && <span>{item.urdu}</span>}</div>}</div>)}<a className="text-button" href={module.url} target="_blank" rel="noreferrer">Open official source <Icon name="external" size={15} /></a></div></details>)}</div></section>
+    {visible.length === 0 && visibleModules.length === 0 && <div className="empty-state glass"><Icon name="search" size={28} /><h3>Kuch nahi mila</h3><p>Doosra search term try karein.</p></div>}
     <div className="pakistan-callout glass"><div><span className="eyebrow">PAKISTAN · OFFICIAL ROUTE</span><h3>Test dates aur registration ke liye OEC check karein</h3><p>OEC Pakistan ke official EPS recruitment channel ke taur par kaam karta hai. Agent ya guaranteed job ke daavon se bachin.</p></div><a className="btn btn-primary" href="https://jobs.oec.gov.pk/" target="_blank" rel="noreferrer">OEC portal kholin <Icon name="external" size={17} /></a></div>
+  </div>;
+}
+
+function DailyPlan({ progress, navigate, onToggleDay, speak, settings }) {
+  const [week, setWeek] = useState(1);
+  const checks = progress.dayChecks || {};
+  const doneCount = Object.values(checks).filter(Boolean).length;
+  const nextDay = dailyPlan.find(day => !checks[day.day]) || dailyPlan[0];
+  const weekDays = dailyPlan.filter(day => day.week === week);
+  const weekLesson = lessons.find(lesson => lesson.week === week);
+  return <div className="view"><PageHeader eyebrow="56-DAY STUDY CALENDAR" title="Roz ka ek chhota step" description="8 weeks × 7 days. Har din Korean phrase, audio aur ek practical task — consistency par focus." action={<div className="roadmap-progress"><ProgressRing value={Math.round((doneCount / 56) * 100)} size={82} label="days" /></div>} />
+    <div className="roadmap-banner glass"><span className="focus-icon"><Icon name="calendar" size={23} /></span><div><strong>{doneCount === 56 ? 'Poora 56-day plan complete!' : `Agla step: Day ${nextDay.day} · ${nextDay.title}`}</strong><p>{nextDay.ko} · {nextDay.urdu}</p></div><button className="btn btn-primary" onClick={() => nextDay && navigate(`lesson/${lessons.find(lesson => lesson.week === nextDay.week)?.id || 'hangul'}`)}>Day {nextDay.day} lesson <Icon name="arrow" size={16} /></button></div>
+    <div className="filter-row week-filter">{roadmap.map(item => <button key={item.week} className={week === item.week ? 'active' : ''} onClick={() => setWeek(item.week)}>Week {item.week}</button>)}</div>
+    <div className="daily-plan-heading"><div><span className="eyebrow">WEEK {week}</span><h2>{roadmap[week - 1].title}</h2><p>{roadmap[week - 1].roman}</p></div>{weekLesson && <button className="btn btn-secondary" onClick={() => navigate(`lesson/${weekLesson.id}`)}>Week lesson <Icon name="arrow" size={16} /></button>}</div>
+    <div className="daily-grid">{weekDays.map(day => { const checked = Boolean(checks[day.day]); return <article key={day.day} className={`daily-card glass ${checked ? 'done' : ''}`}>
+      <div className="daily-card-top"><span className="day-number">DAY {String(day.day).padStart(2, '0')}</span><button className={`day-check ${checked ? 'checked' : ''}`} onClick={() => onToggleDay(day.day)} aria-pressed={checked} aria-label={`Mark day ${day.day} ${checked ? 'pending' : 'complete'}`}>{checked ? <Icon name="check" size={16} /> : <span />}</button></div>
+      <h3>{day.title}</h3><div className="daily-korean">{day.ko}</div>{settings.showRomanization && <p className="daily-roman">{day.roman}</p>}{settings.showUrdu && <p className="daily-urdu">{day.urdu}</p>}<p className="daily-task">{day.task}</p>
+      <div className="daily-actions"><button className="text-button" onClick={() => speak(day.ko)}><Icon name="volume" size={15} /> Suno</button><button className="text-button" onClick={() => onToggleDay(day.day)}>{checked ? 'Pending karein' : 'Complete karein'}</button></div>
+    </article>; })}</div>
+    <div className="info-banner"><Icon name="sparkles" /><div><strong>Ye target hai, guarantee nahi</strong><p>2 mahine mein EPS-TOPIK ki achhi taiyari possible hai, lekin 89/100, selection ya visa ka promise nahi diya ja sakta. Official rules aur practice par dhyan dein.</p></div></div>
+  </div>;
+}
+
+function Interview({ speak, notify }) {
+  const [index, setIndex] = useState(0);
+  const [challenge, setChallenge] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [checked, setChecked] = useState(false);
+  const [score, setScore] = useState(0);
+  const [attempts, setAttempts] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [audioUrl, setAudioUrl] = useState('');
+  const recorderRef = useRef(null);
+  const streamRef = useRef(null);
+  const chunksRef = useRef([]);
+  const audioUrlRef = useRef('');
+  const phrase = interviewPhrases[index];
+  const move = direction => { setIndex((index + direction + interviewPhrases.length) % interviewPhrases.length); };
+  const makeChallenge = () => {
+    const correct = interviewPhrases[Math.floor(Math.random() * interviewPhrases.length)];
+    const others = interviewPhrases.filter(item => item.ko !== correct.ko).sort(() => Math.random() - 0.5).slice(0, 3);
+    setChallenge({ correct, options: [correct, ...others].sort(() => Math.random() - 0.5) });
+    setSelected(null); setChecked(false);
+  };
+  const checkChallenge = () => {
+    if (selected === null || checked || !challenge) return;
+    setChecked(true); setAttempts(value => value + 1);
+    if (selected === challenge.correct.ko) setScore(value => value + 1);
+  };
+  const startRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { notify('Is browser mein recording support nahi hai'); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+      recorder.ondataavailable = event => { if (event.data.size) chunksRef.current.push(event.data); };
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+        const nextUrl = URL.createObjectURL(blob);
+        audioUrlRef.current = nextUrl;
+        setAudioUrl(nextUrl);
+        stream.getTracks().forEach(track => track.stop());
+      };
+      recorder.start(); setRecording(true); setAudioUrl('');
+    } catch { notify('Microphone access nahi mila. Browser settings check karein.'); }
+  };
+  const stopRecording = () => { if (recorderRef.current?.state === 'recording') recorderRef.current.stop(); setRecording(false); };
+  useEffect(() => () => {
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+  }, []);
+  return <div className="view"><PageHeader eyebrow="SECOND-ROUND PREPARATION" title="Interview aur skills practice" description="Self-introduction, attitude, tools aur safety — official second-round areas ke mutabiq practice." action={<span className="header-count">{interviewPhrases.length} phrases</span>} />
+    <div className="interview-grid"><section className="glass interview-phrase-card"><div className="card-heading"><div><span className="eyebrow">PHRASE {index + 1} / {interviewPhrases.length}</span><h3>Apni awaz mein bolo</h3></div><button className="icon-btn" onClick={() => speak(phrase.ko)} aria-label="Listen to interview phrase"><Icon name="volume" /></button></div><div className="interview-korean">{phrase.ko}</div><p className="dialogue-roman">{phrase.roman}</p><p className="dialogue-urdu">{phrase.urdu}</p><p className="dialogue-note">{phrase.english} · {phrase.note}</p><div className="flashcard-controls"><button className="icon-btn" onClick={() => move(-1)} aria-label="Previous phrase"><Icon name="back" /></button><span>{index + 1} / {interviewPhrases.length}</span><button className="icon-btn" onClick={() => move(1)} aria-label="Next phrase"><Icon name="arrow" /></button></div></section>
+      <section className="glass voice-card"><span className="eyebrow">VOICE PRACTICE</span><h3>Aapka self-introduction</h3><p>Apna naam aur background badal kar phrase bolo, phir apni awaz suno.</p><div className="voice-actions"><button className={`btn ${recording ? 'btn-danger' : 'btn-primary'}`} onClick={recording ? stopRecording : startRecording}><Icon name={recording ? 'x' : 'play'} size={17} />{recording ? 'Stop recording' : 'Record my voice'}</button>{audioUrl && <audio controls src={audioUrl} aria-label="Your recorded introduction" />}</div><p className="settings-note">Recording browser mein hi rehti hai; isay kisi server par upload nahi kiya jata.</p></section></div>
+    <section className="glass interview-quiz"><div className="card-heading"><div><span className="eyebrow">INTERVIEW DRILL</span><h3>Kya kahenge?</h3></div>{challenge && <span className="status-badge">{score}/{attempts} correct</span>}</div>{!challenge ? <div className="empty-state"><Icon name="chat" size={28} /><h3>Ek chhota challenge</h3><p>Urdu prompt padho aur sahi Korean phrase chuno.</p><button className="btn btn-primary" onClick={makeChallenge}>Challenge shuru karein <Icon name="arrow" size={17} /></button></div> : <><p className="quiz-prompt">{challenge.correct.urdu}</p><div className="options-list">{challenge.options.map((option, optionIndex) => { const isCorrect = option.ko === challenge.correct.ko; const isSelected = selected === option.ko; const state = checked ? isCorrect ? 'correct' : isSelected ? 'wrong' : '' : isSelected ? 'selected' : ''; return <button key={option.ko} className={`option-button ${state}`} disabled={checked} onClick={() => setSelected(option.ko)}><span className="option-letter">{String.fromCharCode(65 + optionIndex)}</span><span className="option-text">{option.ko}<small>{option.english}</small></span>{checked && isCorrect && <Icon name="check" size={19} />}</button>; })}</div>{checked && <div className={`answer-feedback ${selected === challenge.correct.ko ? 'success' : 'error'}`}><div><strong>{selected === challenge.correct.ko ? 'Sahi jawab!' : 'Dobara suno aur practice karo'}</strong><p>{challenge.correct.ko} — {challenge.correct.english}</p></div></div>}<div className="question-actions">{!checked ? <button className="btn btn-primary" disabled={selected === null} onClick={checkChallenge}>Jawab check karein</button> : <button className="btn btn-primary" onClick={makeChallenge}>Agla challenge <Icon name="arrow" size={17} /></button>}</div></>}</section>
+    <div className="info-banner"><Icon name="shield" /><div><strong>Official interview bhi verify karein</strong><p>HRD Korea ke mutabiq second round mein physical fitness, interview aur basic skills ho sakte hain. Selection aur visa alag process hain; is page se koi outcome guarantee nahi hota.</p></div></div>
+  </div>;
+}
+
+function AITutor({ notify, userInitial = 'L' }) {
+  const [model, setModel] = useState(aiModels[0].id);
+  const [messages, setMessages] = useState([{ role: 'assistant', content: 'Assalam-o-alaikum! Main aapka Korean tutor hoon. Hangul, grammar, construction words ya interview — kya practice karein? Roman Urdu mein bhi pooch sakte hain.' }]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const chatEndRef = useRef(null);
+  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, loading]);
+  const send = async (text = input) => {
+    const clean = text.trim();
+    if (!clean || loading) return;
+    const nextMessages = [...messages, { role: 'user', content: clean }];
+    setMessages(nextMessages); setInput(''); setLoading(true);
+    try {
+      const response = await fetch('/api/ai/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, messages: nextMessages }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Tutor abhi available nahi hai');
+      setMessages([...nextMessages, { role: 'assistant', content: data.reply, model: data.model }]);
+      if (data.fallback) notify(`Default model unavailable tha; ${data.model} use kiya gaya`);
+    } catch (error) {
+      setMessages([...nextMessages, { role: 'assistant', content: `Maaf kijiye, abhi tutor connect nahi ho paya. ${error.message} Settings → Secrets mein A2AGENT_API_KEY check karein.` }]);
+    } finally { setLoading(false); }
+  };
+  const quickPrompts = ['Hangul samjhaiye', 'Rebar ke 5 words dijiye', 'Mock interview shuru karein', 'Urdu mein grammar samjhaiye'];
+  return <div className="view tutor-view"><PageHeader eyebrow="SERVER-SIDE AI TUTOR" title="Aapka Korean study partner" description="Roman Urdu, English ya simple Korean mein poochhein. AI key server par secure rahti hai." action={<span className="header-count"><Icon name="lock" size={14} /> Secret protected</span>} />
+    <div className="tutor-layout"><section className="glass tutor-chat"><div className="tutor-chat-top"><div><span className="status-dot" /><strong>Korean EPS Tutor</strong><small>{model}</small></div><button className="text-button" onClick={() => setMessages([{ role: 'assistant', content: 'Naya chat shuru. Hangul, grammar, construction words ya interview — kya practice karein?' }])}><Icon name="rotate" size={15} /> Naya chat</button></div><div className="chat-messages" aria-live="polite">{messages.map((message, messageIndex) => <div key={messageIndex} className={`chat-message ${message.role}`}><span className="chat-avatar">{message.role === 'assistant' ? '한' : userInitial}</span><div><p>{message.content}</p>{message.model && <small>{message.model}</small>}</div></div>)}{loading && <div className="chat-message assistant"><span className="chat-avatar">한</span><div className="typing">Tutor soch raha hai…</div></div>}<div ref={chatEndRef} /></div><div className="quick-prompts">{quickPrompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={loading}>{prompt}</button>)}</div><form className="chat-composer" onSubmit={event => { event.preventDefault(); send(); }}><textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} placeholder="Apna sawal likhein…" rows={2} aria-label="Message AI tutor" /><button className="btn btn-primary" type="submit" disabled={!input.trim() || loading}><Icon name="send" size={18} /> Bhejiye</button></form></section>
+      <aside className="tutor-side"><section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">MODEL</span><h3>Tutor configuration</h3></div><Icon name="settings" /></div><label className="model-label" htmlFor="tutor-model">AI model</label><select id="tutor-model" value={model} onChange={event => setModel(event.target.value)}>{aiModels.map(item => <option key={item.id} value={item.id}>{item.label} — {item.id}</option>)}</select><p className="settings-note">Default: <strong>MiniMax-M3.1-Flash</strong>. Fallbacks: <strong>deepseek-v4.1-flash-1214</strong> aur <strong>qwen3.6-flash</strong>. Model availability aur Korean quality test karni zaruri hai.</p></section><section className="glass settings-card"><span className="eyebrow">HOW IT WORKS</span><h3>Safe by design</h3><div className="goal-check"><Icon name="lock" size={15} /> Key sirf server environment variable</div><div className="goal-check"><Icon name="check" size={15} /> Browser sirf /api/ai/tutor call karta hai</div><div className="goal-check"><Icon name="check" size={15} /> Koi key chat ya page source mein nahi</div><p className="settings-note">AI jawab practice support hai, official HRD material nahi. Score, passing, selection ya visa ki guarantee nahi hai.</p></section></aside></div>
   </div>;
 }
 
@@ -734,6 +866,22 @@ export default function App() {
       return { ...previous, weekChecks: nextChecks };
     });
   };
+  const toggleDay = day => {
+    const key = String(day);
+    const current = Boolean(progress.dayChecks?.[key] ?? progress.dayChecks?.[day]);
+    const nextValue = !current;
+    setProgress(previous => {
+      const dayChecks = { ...(previous.dayChecks || {}) };
+      if (nextValue) dayChecks[key] = true;
+      else {
+        delete dayChecks[key];
+        delete dayChecks[day];
+      }
+      return { ...previous, dayChecks };
+    });
+    if (nextValue) markStudying(5);
+    notify(nextValue ? `Day ${day} complete — achhi consistency!` : `Day ${day} pending mark hua`);
+  };
   const updateKnown = (ko, value) => {
     setProgress(previous => {
       const current = previous.knownCards || [];
@@ -794,12 +942,17 @@ export default function App() {
   const completedCount = (progress.completed || []).length;
   const planPercent = Math.round((completedCount / lessons.length) * 100);
 
+  const userInitial = ((profile?.username || user?.displayName || '').trim().charAt(0) || 'L').toUpperCase();
+
   let content;
   if (view === 'lesson') content = <LessonDetail id={param} progress={progress} navigate={navigate} openWord={openWord} speak={speak} settings={settings} onToggleComplete={toggleComplete} />;
   else if (view === 'lessons') content = <Lessons progress={progress} navigate={navigate} />;
+  else if (view === 'daily') content = <DailyPlan progress={progress} navigate={navigate} onToggleDay={toggleDay} speak={speak} settings={settings} />;
   else if (view === 'practice') content = <Practice progress={progress} navigate={navigate} speak={speak} onFinishQuiz={score => setProgress(previous => ({ ...previous, quizBest: Math.max(previous.quizBest || 0, score) }))} onKnown={updateKnown} notify={notify} />;
+  else if (view === 'interview') content = <Interview speak={speak} notify={notify} />;
+  else if (view === 'tutor') content = <AITutor notify={notify} userInitial={userInitial} />;
   else if (view === 'roadmap') content = <Roadmap progress={progress} navigate={navigate} onToggleWeek={toggleWeek} />;
-  else if (view === 'resources') content = <Resources notify={notify} />;
+  else if (view === 'resources') content = <Resources />;
   else if (view === 'settings') content = <Settings theme={theme} setTheme={setTheme} settings={settings} setSettings={setSettings} progress={progress} onReset={resetProgress} user={user} profile={profile} onOpenAuth={() => setAuthModalOpen(true)} onLogout={handleLogout} />;
   else content = <Dashboard progress={progress} settings={settings} navigate={navigate} openWord={openWord} />;
 

@@ -102,6 +102,10 @@
           "type": "object",
           "description": "Map of completed 8-week roadmap task keys to booleans (max 120 keys)."
         },
+        "dayChecks": {
+          "type": "object",
+          "description": "Map of completed 56-day calendar keys to booleans (max 100 keys)."
+        },
         "quizBest": {
           "type": "number",
           "description": "Highest percentage score achieved in practice quizzes (0-100)."
@@ -123,6 +127,7 @@
         "streak",
         "lastStudy",
         "weekChecks",
+        "dayChecks",
         "quizBest",
         "knownCards",
         "updatedAt"

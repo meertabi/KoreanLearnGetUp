@@ -83,6 +83,7 @@ export const VALID_GOALS = [30, 45, 60];
 export const MAX_COMPLETED = 50;
 export const MAX_KNOWN_CARDS = 300;
 export const MAX_WEEK_CHECKS = 120;
+export const MAX_DAY_CHECKS = 100;
 
 const SYNTHETIC_DOMAIN = 'koreanlearn.app';
 
@@ -160,6 +161,17 @@ export function sanitizeProgress(raw) {
     }
   }
 
+  const dayChecks = {};
+  if (raw?.dayChecks && typeof raw.dayChecks === 'object' && !Array.isArray(raw.dayChecks)) {
+    const entries = Object.entries(raw.dayChecks);
+    for (const [key, value] of entries) {
+      if (Object.keys(dayChecks).length >= MAX_DAY_CHECKS) break;
+      if (typeof key === 'string' && key.length > 0 && key.length <= 16 && Boolean(value)) {
+        dayChecks[key] = true;
+      }
+    }
+  }
+
   const rawMinutes = Number(raw?.minutes);
   const minutes = Number.isFinite(rawMinutes) ? Math.min(1000000, Math.max(0, Math.round(rawMinutes))) : 0;
 
@@ -172,7 +184,7 @@ export function sanitizeProgress(raw) {
   const rawLast = typeof raw?.lastStudy === 'string' ? raw.lastStudy.trim().slice(0, 10) : '';
   const lastStudy = DATE_KEY_REGEX.test(rawLast) ? rawLast : '';
 
-  return { completed, minutes, streak, lastStudy, weekChecks, quizBest, knownCards };
+  return { completed, minutes, streak, lastStudy, weekChecks, dayChecks, quizBest, knownCards };
 }
 
 export function progressToUi(data) {
@@ -193,6 +205,11 @@ export function mergeProgress(localRaw, remoteRaw) {
     if (Object.keys(weekChecks).length >= MAX_WEEK_CHECKS) break;
     if (val) weekChecks[key] = true;
   }
+  const dayChecks = { ...remote.dayChecks };
+  for (const [key, val] of Object.entries(local.dayChecks)) {
+    if (Object.keys(dayChecks).length >= MAX_DAY_CHECKS) break;
+    if (val) dayChecks[key] = true;
+  }
   const lastStudy =
     local.lastStudy && remote.lastStudy
       ? local.lastStudy > remote.lastStudy
@@ -206,6 +223,7 @@ export function mergeProgress(localRaw, remoteRaw) {
     streak: Math.max(remote.streak, local.streak),
     lastStudy,
     weekChecks,
+    dayChecks,
     quizBest: Math.max(remote.quizBest, local.quizBest),
     knownCards,
   };
@@ -217,11 +235,16 @@ export function progressFingerprint(raw) {
     acc[k] = safe.weekChecks[k];
     return acc;
   }, {});
+  const sortedDayChecks = Object.keys(safe.dayChecks).sort().reduce((acc, k) => {
+    acc[k] = safe.dayChecks[k];
+    return acc;
+  }, {});
   return JSON.stringify({
     ...safe,
     completed: [...safe.completed].sort(),
     knownCards: [...safe.knownCards].sort(),
     weekChecks: sortedChecks,
+    dayChecks: sortedDayChecks,
   });
 }
 
@@ -436,7 +459,8 @@ export async function ensureUserDocuments(user, initialPrefs, localProgress) {
     localSafe.knownCards.length > 0 ||
     localSafe.quizBest > 0 ||
     localSafe.minutes > 0 ||
-    Object.keys(localSafe.weekChecks).length > 0;
+    Object.keys(localSafe.weekChecks).length > 0 ||
+    Object.keys(localSafe.dayChecks).length > 0;
 
   if (hasLocalWork) {
     const merged = mergeProgress(localSafe, remoteProgress);
