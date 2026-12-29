@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner account profile and personal study preferences stored privately per authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Learner display username.",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_.\\- ]+$"
+        },
+        "normalizedUsername": {
+          "type": "string",
+          "description": "Lowercase login handle for username-based accounts, or empty string for Google accounts.",
+          "minLength": 0,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]*$"
+        },
+        "theme": {
+          "type": "string",
+          "description": "Selected UI color theme.",
+          "enum": ["light", "night", "oled"]
+        },
+        "dailyGoal": {
+          "type": "number",
+          "description": "Daily study goal in minutes.",
+          "enum": [30, 45, 60]
+        },
+        "showRomanization": {
+          "type": "boolean",
+          "description": "Whether Korean romanization hints are shown in lessons."
+        },
+        "showUrdu": {
+          "type": "boolean",
+          "description": "Whether Urdu translations are shown in lessons."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the learner profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the learner profile was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "username",
+        "normalizedUsername",
+        "theme",
+        "dailyGoal",
+        "showRomanization",
+        "showUrdu",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Synchronized EPS-TOPIK learning progress for an authenticated learner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID matching the parent user document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completed": {
+          "type": "array",
+          "description": "Bounded list of completed lesson IDs (max 50)."
+        },
+        "minutes": {
+          "type": "number",
+          "description": "Cumulative study minutes logged."
+        },
+        "streak": {
+          "type": "number",
+          "description": "Current consecutive daily study streak."
+        },
+        "lastStudy": {
+          "type": "string",
+          "description": "ISO local date string (YYYY-MM-DD) of last study session or empty string.",
+          "minLength": 0,
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+        },
+        "weekChecks": {
+          "type": "object",
+          "description": "Map of completed 8-week roadmap task keys to booleans (max 120 keys)."
+        },
+        "quizBest": {
+          "type": "number",
+          "description": "Highest percentage score achieved in practice quizzes (0-100)."
+        },
+        "knownCards": {
+          "type": "array",
+          "description": "Bounded list of Korean vocabulary terms marked known (max 300)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when progress was last saved."
+        }
+      },
+      "required": [
+        "userId",
+        "completed",
+        "minutes",
+        "streak",
+        "lastStudy",
+        "weekChecks",
+        "quizBest",
+        "knownCards",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private learner profile and preferences document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/UserProgress" },
+      "description": "Private learner study progress document (canonical document ID: state)."
+    }
+  }
+}

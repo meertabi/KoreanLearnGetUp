@@ -1,5 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { lessons, roadmap, vocabulary, practiceQuestions, resources } from './data.js';
+import AuthView from './AuthView.jsx';
+import {
+  auth,
+  awaitPendingRegistration,
+  db,
+  ensureUserDocuments,
+  handleFirestoreError,
+  logoutUser,
+  OperationType,
+  persistenceReady,
+  progressFingerprint,
+  progressToUi,
+  sanitizeSettings,
+  sanitizeTheme,
+  saveUserProfile,
+  saveUserProgress,
+} from './firebase.js';
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: 'home', path: 'dashboard' },
@@ -142,14 +161,20 @@ function Sidebar({ view, navigate }) {
   </aside>;
 }
 
-function Topbar({ view, theme, cycleTheme, navigate, progress }) {
+function Topbar({ view, theme, cycleTheme, navigate, progress, user, profile, onOpenAuth }) {
   const title = view === 'lesson' ? 'Lesson reader' : NAV_ITEMS.find(item => item.id === view)?.label || 'Settings';
+  const displayName = profile?.username || user?.displayName || '';
+  const initial = (displayName.trim().charAt(0) || 'A').toUpperCase();
   return <header className="topbar">
     <div className="topbar-title"><span className="mobile-brand"><Brand compact /></span><div><span className="topbar-kicker">KOREAN EPS ACADEMY</span><h2>{title}</h2></div></div>
     <div className="topbar-actions">
       <button className="streak-pill" onClick={() => navigate('roadmap')} title="Your study streak"><Icon name="flame" size={17} /><span>{progress.streak || 1} day streak</span></button>
       <button className="icon-btn theme-toggle" onClick={cycleTheme} aria-label={`Theme: ${theme}. Click to change`} title={`Theme: ${theme}`}><Icon name={THEMES.find(item => item.id === theme)?.icon || 'sun'} /></button>
-      <button className="icon-btn avatar-button" onClick={() => navigate('settings')} aria-label="Open settings">A</button>
+      {user ? (
+        <button className="icon-btn avatar-button" onClick={() => navigate('settings')} aria-label={`Account: ${displayName || 'Learner'}`} title={displayName || 'Account'}>{initial}</button>
+      ) : (
+        <button className="login-pill" onClick={onOpenAuth}>Login</button>
+      )}
     </div>
   </header>;
 }
@@ -406,11 +431,36 @@ function Resources({ notify }) {
   </div>;
 }
 
-function Settings({ theme, setTheme, settings, setSettings, progress, onReset }) {
-  return <div className="view"><PageHeader eyebrow="PREFERENCES" title="Settings" description="Apna experience personalize karein. Progress is browser mein local save hota hai." />
-    <div className="settings-layout"><section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">APPEARANCE</span><h3>Theme</h3></div><Icon name="sun" /></div><div className="theme-options">{THEMES.map(item => <button key={item.id} className={theme === item.id ? 'active' : ''} onClick={() => setTheme(item.id)}><span className={`theme-preview ${item.id}`}><i /><i /><i /></span><span><Icon name={item.icon} size={17} />{item.label}</span>{theme === item.id && <Icon name="check" size={16} />}</button>)}</div></section>
+function Settings({ theme, setTheme, settings, setSettings, progress, onReset, user, profile, onOpenAuth, onLogout }) {
+  const displayName = profile?.username || user?.displayName || 'Learner';
+  const initial = (displayName.trim().charAt(0) || 'L').toUpperCase();
+  return <div className="view"><PageHeader eyebrow="PREFERENCES" title="Settings" description={user ? 'Aapka progress cloud mein automatically save ho raha hai.' : 'Apna experience personalize karein. Cloud backup ke liye login karein.'} />
+    <div className="settings-layout">
+      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">ACCOUNT & CLOUD SYNC</span><h3>{user ? 'Signed in' : 'Guest mode'}</h3></div><Icon name="shield" /></div>
+        {user ? (
+          <>
+            <div className="account-summary-row">
+              <div className="account-identity">
+                <span className="account-avatar-lg">{initial}</span>
+                <div>
+                  <strong>{displayName}</strong>
+                  <small>Progress hamesha cloud mein safe hai</small>
+                </div>
+              </div>
+            </div>
+            <button className="btn btn-secondary btn-full" onClick={onLogout}>Log out</button>
+            <p className="settings-note">Jab tak aap log out nahi karte, aap is device par logged in rahenge.</p>
+          </>
+        ) : (
+          <>
+            <p className="muted-copy" style={{ marginTop: 0 }}>Sirf username aur password se register karein taake aapka progress kabhi lose na ho.</p>
+            <button className="btn btn-primary btn-full" onClick={onOpenAuth}>Register / Login karein</button>
+          </>
+        )}
+      </section>
+      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">APPEARANCE</span><h3>Theme</h3></div><Icon name="sun" /></div><div className="theme-options">{THEMES.map(item => <button key={item.id} className={theme === item.id ? 'active' : ''} onClick={() => setTheme(item.id)}><span className={`theme-preview ${item.id}`}><i /><i /><i /></span><span><Icon name={item.icon} size={17} />{item.label}</span>{theme === item.id && <Icon name="check" size={16} />}</button>)}</div></section>
       <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">STUDY PLAN</span><h3>Daily goal</h3></div><Icon name="clock" /></div><div className="setting-row"><div><strong>Minutes per day</strong><p>Dashboard mein aapka daily rhythm update hoga.</p></div><select value={settings.dailyGoal} onChange={event => setSettings({ ...settings, dailyGoal: Number(event.target.value) })}><option value={30}>30 min</option><option value={45}>45 min</option><option value={60}>60 min</option></select></div><div className="setting-row"><div><strong>Romanization</strong><p>Korean words ke neeche roman spelling dikhayein.</p></div><button className={`toggle ${settings.showRomanization ? 'on' : ''}`} onClick={() => setSettings({ ...settings, showRomanization: !settings.showRomanization })} aria-pressed={settings.showRomanization}><span /></button></div><div className="setting-row"><div><strong>Urdu translations</strong><p>Lessons mein Urdu meanings dikhayein.</p></div><button className={`toggle ${settings.showUrdu ? 'on' : ''}`} onClick={() => setSettings({ ...settings, showUrdu: !settings.showUrdu })} aria-pressed={settings.showUrdu}><span /></button></div></section>
-      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">YOUR DATA</span><h3>Progress</h3></div><Icon name="layers" /></div><div className="data-stats"><div><strong>{(progress.completed || []).length}</strong><span>lessons complete</span></div><div><strong>{progress.minutes || 0}</strong><span>minutes studied</span></div><div><strong>{(progress.knownCards || []).length}</strong><span>known cards</span></div></div><button className="btn btn-danger" onClick={onReset}><Icon name="trash" size={17} /> Reset all progress</button><p className="settings-note">Is se lessons, streak, quiz score aur flashcard status reset honge. Is browser ka local data clear hoga.</p></section>
+      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">YOUR DATA</span><h3>Progress</h3></div><Icon name="layers" /></div><div className="data-stats"><div><strong>{(progress.completed || []).length}</strong><span>lessons complete</span></div><div><strong>{progress.minutes || 0}</strong><span>minutes studied</span></div><div><strong>{(progress.knownCards || []).length}</strong><span>known cards</span></div></div><button className="btn btn-danger" onClick={onReset}><Icon name="trash" size={17} /> Reset all progress</button><p className="settings-note">{user ? 'Is se aapke cloud account ka progress reset hoga.' : 'Is se lessons, streak, quiz score aur flashcard status reset honge.'}</p></section>
       <section className="glass settings-card about-card"><span className="brand-mark"><span>한</span><i /></span><div><span className="eyebrow">ABOUT THIS APP</span><h3>Korean EPS Academy</h3><p>Roman Urdu interface ke saath beginner-friendly 8-week plan. Official test rules, dates aur eligibility ke liye hamesha HRD Korea / OEC notices verify karein.</p><p className="settings-note">Practice questions original learning material hain — official EPS-TOPIK exam questions nahi.</p></div></section>
     </div>
   </div>;
@@ -428,12 +478,37 @@ function WordSheet({ word, onClose, speak }) {
 
 export default function App() {
   const [route, setRoute] = useState(currentRoute);
-  const [theme, setTheme] = useStoredState('eps-theme', 'light');
-  const [settings, setSettings] = useStoredState('eps-settings', { dailyGoal: 45, showRomanization: true, showUrdu: true });
-  const [progress, setProgress] = useStoredState('eps-progress', DEFAULT_PROGRESS);
+  const [theme, setThemeState] = useStoredState('eps-theme', 'light');
+  const [settings, setSettingsState] = useStoredState('eps-settings', { dailyGoal: 45, showRomanization: true, showUrdu: true });
+  const [progress, setProgressState] = useState(() => readStored('eps-progress', DEFAULT_PROGRESS));
   const [word, setWord] = useState(null);
   const [toast, setToast] = useState('');
-  const toastTimer = React.useRef(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [cloudReady, setCloudReady] = useState(false);
+  const [guestMode, setGuestMode] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  const toastTimer = useRef(null);
+  const saveTimerRef = useRef(null);
+  const lastSyncedFingerprintRef = useRef('');
+  const latestStateRef = useRef({ theme, settings, progress });
+
+  useEffect(() => {
+    latestStateRef.current = { theme, settings, progress };
+  }, [theme, settings, progress]);
+
+  // Cache progress per user (only after cloud sync finishes) or guest key so accounts never mix.
+  useEffect(() => {
+    if (user && !cloudReady) return;
+    try {
+      const storageKey = user ? `eps-progress-${user.uid}` : 'eps-progress';
+      window.localStorage.setItem(storageKey, JSON.stringify(progress));
+    } catch {
+      // App still works when storage is unavailable.
+    }
+  }, [progress, user, cloudReady]);
 
   useEffect(() => {
     const onHash = () => setRoute(currentRoute());
@@ -450,12 +525,161 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [route]);
 
-  const navigate = path => { window.location.hash = `#/${path}`; if (currentRoute() === path) setRoute(path); };
   const notify = message => {
     setToast(message);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(''), 3200);
   };
+
+  // Subscribe to persistent Firebase Auth state.
+  useEffect(() => {
+    let active = true;
+    let unsubscribeAuth = () => {};
+
+    persistenceReady.finally(() => {
+      if (!active) return;
+      unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+        if (!active) return;
+        window.clearTimeout(saveTimerRef.current);
+
+        if (!firebaseUser) {
+          setUser(null);
+          setProfile(null);
+          setCloudReady(false);
+          lastSyncedFingerprintRef.current = '';
+          setProgressState(readStored('eps-progress', DEFAULT_PROGRESS));
+          setAuthReady(true);
+          return;
+        }
+
+        setUser(firebaseUser);
+        setGuestMode(false);
+        setAuthModalOpen(false);
+        setAuthReady(true);
+
+        const cachedUserProgress = readStored(`eps-progress-${firebaseUser.uid}`, null);
+        const guestProgress = readStored('eps-progress', DEFAULT_PROGRESS);
+        const localSeed = cachedUserProgress || guestProgress;
+
+        try {
+          await awaitPendingRegistration();
+          if (!active) return;
+          const { profile: loadedProfile, progress: loadedProgress } = await ensureUserDocuments(
+            firebaseUser,
+            {
+              theme: latestStateRef.current.theme,
+              ...latestStateRef.current.settings,
+            },
+            localSeed,
+          );
+          if (!active) return;
+
+          setProfile(loadedProfile);
+          if (loadedProfile?.theme) setThemeState(sanitizeTheme(loadedProfile.theme));
+          setSettingsState(sanitizeSettings(loadedProfile));
+          const normalized = progressToUi(loadedProgress);
+          lastSyncedFingerprintRef.current = progressFingerprint(normalized);
+          setProgressState(normalized);
+          setCloudReady(true);
+
+          // Clear guest seed after it has been migrated into the authenticated account.
+          if (!cachedUserProgress) {
+            try {
+              window.localStorage.removeItem('eps-progress');
+            } catch {
+              // ignore storage errors
+            }
+          }
+        } catch (error) {
+          console.error('Failed to sync user profile/progress:', error);
+          if (active) {
+            setCloudReady(false);
+            notify('Cloud sync temporary unavailable hai — local backup active hai.');
+          }
+        }
+      });
+    });
+
+    return () => {
+      active = false;
+      unsubscribeAuth();
+      window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
+  // Keep progress synchronized across tabs/devices while signed in.
+  const activeUid = user?.uid;
+  useEffect(() => {
+    if (!authReady || !activeUid || !cloudReady) return undefined;
+    const progressPath = `users/${activeUid}/progress/state`;
+    const progressRef = doc(db, 'users', activeUid, 'progress', 'state');
+
+    const unsubscribe = onSnapshot(
+      progressRef,
+      (snapshot) => {
+        if (!snapshot.exists()) return;
+        const remote = progressToUi(snapshot.data());
+        const remoteFp = progressFingerprint(remote);
+        if (remoteFp === lastSyncedFingerprintRef.current) return;
+        lastSyncedFingerprintRef.current = remoteFp;
+        setProgressState(remote);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, progressPath);
+      },
+    );
+
+    return unsubscribe;
+  }, [authReady, activeUid, cloudReady]);
+
+  // Debounced cloud progress save (skips no-op writes to preserve Firestore quota).
+  useEffect(() => {
+    if (!activeUid || !cloudReady) return undefined;
+    const currentFp = progressFingerprint(progress);
+    if (currentFp === lastSyncedFingerprintRef.current) return undefined;
+
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      const latestFp = progressFingerprint(latestStateRef.current.progress);
+      if (latestFp === lastSyncedFingerprintRef.current) return;
+      saveUserProgress(activeUid, latestStateRef.current.progress)
+        .then(() => {
+          lastSyncedFingerprintRef.current = latestFp;
+        })
+        .catch((error) => {
+          console.error('Progress sync failed:', error);
+          notify('Progress save nahi ho saka — connection check karein.');
+        });
+    }, 1000);
+
+    return () => window.clearTimeout(saveTimerRef.current);
+  }, [progress, activeUid, cloudReady]);
+
+  const setTheme = (nextTheme) => {
+    const safe = sanitizeTheme(nextTheme);
+    setThemeState(safe);
+    if (activeUid && cloudReady) {
+      saveUserProfile(activeUid, { theme: safe }).catch((error) => {
+        console.error('Theme sync failed:', error);
+      });
+    }
+  };
+
+  const setSettings = (nextSettings) => {
+    const safe = sanitizeSettings(nextSettings);
+    setSettingsState(safe);
+    if (activeUid && cloudReady) {
+      saveUserProfile(activeUid, safe).catch((error) => {
+        console.error('Settings sync failed:', error);
+      });
+    }
+  };
+
+  const setProgress = (updater) => {
+    setProgressState(updater);
+  };
+
+  const navigate = path => { window.location.hash = `#/${path}`; if (currentRoute() === path) setRoute(path); };
   const speak = text => {
     if (!text || !('speechSynthesis' in window)) { notify('Is browser mein audio support nahi hai'); return; }
     window.speechSynthesis.cancel();
@@ -482,7 +706,7 @@ export default function App() {
   const toggleComplete = lesson => {
     const completed = progress.completed || [];
     if (completed.includes(lesson.id)) {
-      setProgress({ ...progress, completed: completed.filter(id => id !== lesson.id) });
+      setProgress(previous => ({ ...previous, completed: (previous.completed || []).filter(id => id !== lesson.id) }));
       notify('Lesson incomplete mark hua');
       return;
     }
@@ -494,21 +718,27 @@ export default function App() {
     if (key.startsWith('week-')) {
       const week = key.replace('week-', '');
       const allTaskKeys = roadmap.find(item => String(item.week) === week)?.tasks.map((_, index) => `${week}-${index}`) || [];
-      const isDone = progress.weekChecks?.[`week-${week}`] || allTaskKeys.every(taskKey => progress.weekChecks?.[taskKey]);
-      const nextChecks = { ...(progress.weekChecks || {}) };
-      if (isDone) { delete nextChecks[`week-${week}`]; allTaskKeys.forEach(taskKey => delete nextChecks[taskKey]); }
-      else { nextChecks[`week-${week}`] = true; allTaskKeys.forEach(taskKey => { nextChecks[taskKey] = true; }); }
-      setProgress({ ...progress, weekChecks: nextChecks });
+      setProgress(previous => {
+        const isDone = previous.weekChecks?.[`week-${week}`] || allTaskKeys.every(taskKey => previous.weekChecks?.[taskKey]);
+        const nextChecks = { ...(previous.weekChecks || {}) };
+        if (isDone) { delete nextChecks[`week-${week}`]; allTaskKeys.forEach(taskKey => delete nextChecks[taskKey]); }
+        else { nextChecks[`week-${week}`] = true; allTaskKeys.forEach(taskKey => { nextChecks[taskKey] = true; }); }
+        return { ...previous, weekChecks: nextChecks };
+      });
       return;
     }
-    const nextChecks = { ...(progress.weekChecks || {}), [key]: !progress.weekChecks?.[key] };
-    const week = key.split('-')[0];
-    if (!nextChecks[key]) delete nextChecks[`week-${week}`];
-    setProgress({ ...progress, weekChecks: nextChecks });
+    setProgress(previous => {
+      const nextChecks = { ...(previous.weekChecks || {}), [key]: !previous.weekChecks?.[key] };
+      const week = key.split('-')[0];
+      if (!nextChecks[key]) delete nextChecks[`week-${week}`];
+      return { ...previous, weekChecks: nextChecks };
+    });
   };
   const updateKnown = (ko, value) => {
-    const current = progress.knownCards || [];
-    setProgress({ ...progress, knownCards: value ? [...new Set([...current, ko])] : current.filter(item => item !== ko) });
+    setProgress(previous => {
+      const current = previous.knownCards || [];
+      return { ...previous, knownCards: value ? [...new Set([...current, ko])] : current.filter(item => item !== ko) };
+    });
   };
   const resetProgress = () => {
     if (window.confirm('Poora progress reset karna hai? Isse lessons, streak aur scores clear honge.')) {
@@ -516,7 +746,49 @@ export default function App() {
       notify('Progress reset ho gayi');
     }
   };
+  const handleLogout = async () => {
+    window.clearTimeout(saveTimerRef.current);
+    try {
+      await logoutUser();
+      setGuestMode(false);
+      notify('Logged out successfully');
+    } catch (error) {
+      console.error('Logout error:', error);
+      notify('Log out nahi ho saka. Dobara try karein.');
+    }
+  };
+  const handleAuthSuccess = (result, action) => {
+    if (result?.profile) setProfile(result.profile);
+    if (result?.progress) {
+      const normalized = progressToUi(result.progress);
+      lastSyncedFingerprintRef.current = progressFingerprint(normalized);
+      setProgressState(normalized);
+    }
+    setAuthModalOpen(false);
+    setGuestMode(false);
+    notify(action === 'register' ? 'Account ban gaya! Progress safe hai.' : 'Welcome back!');
+  };
   const cycleTheme = () => setTheme(THEMES[(THEMES.findIndex(item => item.id === theme) + 1) % THEMES.length].id);
+
+  if (!authReady) {
+    return <div className="auth-loading-shell">
+      <div className="ambient ambient-one" /><div className="ambient ambient-two" />
+      <div className="auth-loading-card glass">
+        <span className="brand-mark"><span>한</span><i /></span>
+        <span>Progress load ho raha hai…</span>
+      </div>
+    </div>;
+  }
+
+  if (!user && !guestMode) {
+    return <AuthView
+      initialMode="login"
+      onSuccess={handleAuthSuccess}
+      onSkipGuest={() => setGuestMode(true)}
+      initialPrefs={{ theme, ...settings }}
+      localProgress={progress}
+    />;
+  }
 
   const [view, param] = route.split('/');
   const completedCount = (progress.completed || []).length;
@@ -528,15 +800,16 @@ export default function App() {
   else if (view === 'practice') content = <Practice progress={progress} navigate={navigate} speak={speak} onFinishQuiz={score => setProgress(previous => ({ ...previous, quizBest: Math.max(previous.quizBest || 0, score) }))} onKnown={updateKnown} notify={notify} />;
   else if (view === 'roadmap') content = <Roadmap progress={progress} navigate={navigate} onToggleWeek={toggleWeek} />;
   else if (view === 'resources') content = <Resources notify={notify} />;
-  else if (view === 'settings') content = <Settings theme={theme} setTheme={setTheme} settings={settings} setSettings={setSettings} progress={progress} onReset={resetProgress} />;
+  else if (view === 'settings') content = <Settings theme={theme} setTheme={setTheme} settings={settings} setSettings={setSettings} progress={progress} onReset={resetProgress} user={user} profile={profile} onOpenAuth={() => setAuthModalOpen(true)} onLogout={handleLogout} />;
   else content = <Dashboard progress={progress} settings={settings} navigate={navigate} openWord={openWord} />;
 
   return <div className="app-shell">
     <div className="ambient ambient-one" /><div className="ambient ambient-two" />
     <Sidebar view={view} navigate={navigate} />
-    <div className="main-column"><Topbar view={view} theme={theme} cycleTheme={cycleTheme} navigate={navigate} progress={progress} /><main className="main-content" key={route}>{content}</main></div>
+    <div className="main-column"><Topbar view={view} theme={theme} cycleTheme={cycleTheme} navigate={navigate} progress={progress} user={user} profile={profile} onOpenAuth={() => setAuthModalOpen(true)} /><main className="main-content" key={route}>{content}</main></div>
     <BottomNav view={view} navigate={navigate} />
     <WordSheet word={word} onClose={() => setWord(null)} speak={speak} />
+    {authModalOpen && <AuthView isModal initialMode="login" onSuccess={handleAuthSuccess} onClose={() => setAuthModalOpen(false)} initialPrefs={{ theme, ...settings }} localProgress={progress} />}
     {toast && <div className="toast" role="status"><Icon name="check" size={17} />{toast}</div>}
     <div className="sr-only" aria-live="polite">Plan progress {planPercent} percent</div>
   </div>;
