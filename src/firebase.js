@@ -14,7 +14,6 @@ import {
   getFirestore,
   doc,
   getDoc,
-  getDocFromServer,
   updateDoc,
   writeBatch,
   serverTimestamp,
@@ -29,7 +28,7 @@ export const googleProvider = new GoogleAuthProvider();
 
 // Keep learners signed in persistently across page reloads and browser restarts.
 export const persistenceReady = setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.warn('Auth persistence setup failed:', err);
+  console.warn('Auth persistence setup failed:', { code: typeof err?.code === 'string' ? err.code.slice(0, 80) : '' });
 });
 
 export const OperationType = {
@@ -41,38 +40,17 @@ export const OperationType = {
   WRITE: 'write',
 };
 
-export function handleFirestoreError(error, operationType, path) {
-  const errInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+export function handleFirestoreError(error, operationType) {
+  const code = typeof error?.code === 'string' ? error.code.slice(0, 80) : '';
+  // Keep provider messages and document paths out of logs and thrown payloads:
+  // Firestore paths can contain the authenticated user's UID.
+  console.error('Progress sync error:', { code, operationType });
+  throw new Error(JSON.stringify({
+    error: 'Progress sync failed',
     operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+    ...(code ? { code } : {}),
+  }));
 }
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-testConnection();
 
 // Validation constants synchronized verbatim with firebase-blueprint.json & firestore.rules.
 export const USERNAME_REGEX = /^[a-z0-9_]{3,24}$/;
@@ -252,7 +230,7 @@ export function friendlyAuthError(error) {
   const code = error?.code || '';
   switch (code) {
     case 'auth/operation-not-allowed':
-      return 'Username/Password login abhi Firebase Console mein enable nahi hai. Firebase Console → Authentication → Sign-in method → Email/Password enable karein, ya Google se sign in karein.';
+      return 'Username/password login abhi available nahi hai. Google sign-in try karein ya account owner se provider enable karwayein.';
     case 'auth/email-already-in-use':
       return 'Yeh username pehle se registered hai. Login tab try karein ya doosra username chunein.';
     case 'auth/invalid-credential':
@@ -272,7 +250,7 @@ export function friendlyAuthError(error) {
     case 'auth/popup-blocked':
       return 'Browser ne popup block kar diya. Popup allow karke dobara try karein.';
     default:
-      return error instanceof Error ? error.message : 'Sign in failed. Dobara try karein.';
+      return 'Sign in nahi ho saka. Dobara try karein.';
   }
 }
 
@@ -306,7 +284,7 @@ export async function registerWithUsername(rawUsername, password, initialPrefs, 
     try {
       await updateProfile(cred.user, { displayName });
     } catch (err) {
-      console.warn('Could not update Auth displayName:', err);
+      console.warn('Could not update Auth displayName:', { code: typeof err?.code === 'string' ? err.code.slice(0, 80) : '' });
     }
 
     const safePrefs = sanitizeSettings(initialPrefs);
@@ -340,7 +318,7 @@ export async function registerWithUsername(rawUsername, password, initialPrefs, 
       batch.set(progressRef, progressPayload);
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${cred.user.uid}`);
+      handleFirestoreError(error, OperationType.WRITE);
     }
 
     return {
@@ -376,8 +354,6 @@ export async function logoutUser() {
 
 export async function ensureUserDocuments(user, initialPrefs, localProgress) {
   const uid = user.uid;
-  const profilePath = `users/${uid}`;
-  const progressPath = `users/${uid}/progress/state`;
   const profileRef = doc(db, 'users', uid);
   const progressRef = doc(db, 'users', uid, 'progress', 'state');
 
@@ -386,7 +362,7 @@ export async function ensureUserDocuments(user, initialPrefs, localProgress) {
   try {
     [profileSnap, progressSnap] = await Promise.all([getDoc(profileRef), getDoc(progressRef)]);
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, profilePath);
+    handleFirestoreError(error, OperationType.GET);
   }
 
   const emailPrefix = user.email && user.email.endsWith(`@${SYNTHETIC_DOMAIN}`)
@@ -433,7 +409,7 @@ export async function ensureUserDocuments(user, initialPrefs, localProgress) {
       }
       await batch.commit();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, profilePath);
+      handleFirestoreError(error, OperationType.WRITE);
     }
 
     return {
@@ -471,7 +447,7 @@ export async function ensureUserDocuments(user, initialPrefs, localProgress) {
           updatedAt: serverTimestamp(),
         });
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, progressPath);
+        handleFirestoreError(error, OperationType.UPDATE);
       }
     }
     return { profile: profileData, progress: progressToUi(merged), isNewOrMerged: true };
@@ -482,7 +458,6 @@ export async function ensureUserDocuments(user, initialPrefs, localProgress) {
 
 export async function saveUserProgress(uid, progress) {
   if (!uid) return;
-  const path = `users/${uid}/progress/state`;
   const safe = sanitizeProgress(progress);
   try {
     await updateDoc(doc(db, 'users', uid, 'progress', 'state'), {
@@ -490,13 +465,12 @@ export async function saveUserProgress(uid, progress) {
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, OperationType.UPDATE);
   }
 }
 
 export async function saveUserProfile(uid, profilePatch) {
   if (!uid) return;
-  const path = `users/${uid}`;
   const update = { updatedAt: serverTimestamp() };
   if (typeof profilePatch.username === 'string') {
     update.username = sanitizeDisplayUsername(profilePatch.username);
@@ -518,6 +492,7 @@ export async function saveUserProfile(uid, profilePatch) {
   try {
     await updateDoc(doc(db, 'users', uid), update);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, OperationType.UPDATE);
   }
 }
+

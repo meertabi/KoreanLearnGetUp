@@ -1,3 +1,4 @@
+// Server-side tutor model catalog. The browser uses the server default and does not expose model switching.
 export const aiModels = [
   { id: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash · default', note: 'Fast tutoring default' },
   { id: 'MiniMax-M3', label: 'MiniMax M3', note: 'Alternative' },
@@ -476,7 +477,7 @@ const dailySeeds = [
     ['Emergency exit', '비상구', 'Bi-sang-gu', 'ہنگامی خروج', 'Exit instruction practice.'],
     ['Listening section', '듣기', 'Deut-gi', 'سننا', 'Listening strategy padho.'],
     ['Repeat please', '다시 말씀해 주세요', 'Da-shi mal-ssem-ha ju-se-yo', 'دوبارہ بتائیے', 'Repeat phrase practice.'],
-    ['Week 7 review', '정답을 고르세요', 'Jeong-dap-eul go-reu-se-yo', 'صحیح جواب منتخب کریں', '10 reading + 10 listening questions.'],
+    ['Week 7 review', '정답을 고르세요', 'Jeong-dap-eul go-reu-se-yo', 'صحیح جواب منتخب کریں', '20 reading + 20 listening questions.'],
   ],
   [
     ['Exam structure', '읽기 듣기', 'Ik-gi deut-gi', 'پڑھنا سننا', '40-question format review.'],
@@ -586,3 +587,4 @@ export const oerModules = [
     ],
   },
 ];
+

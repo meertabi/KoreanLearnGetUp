@@ -95,7 +95,7 @@ export default function AuthView({
         <span className="brand-mark"><span>한</span><i /></span>
         <div>
           <strong>Korean EPS Academy</strong>
-          <small>CLOUD PROGRESS SYNC</small>
+          <small>PERSONAL STUDY ACCOUNT</small>
         </div>
       </div>
 
@@ -103,8 +103,8 @@ export default function AuthView({
         <h1>{mode === 'register' ? 'Apna account banayein' : 'Wapas khush aamdeed'}</h1>
         <p>
           {mode === 'register'
-            ? 'Sirf username aur password set karein. Ek baar login ke baad aap hamesha logged in rahenge.'
-            : 'Apne username aur password se login karein aur wahin se seekhna jaari rakhein.'}
+            ? 'Username aur password se apna progress save karein. Google se bhi sign in kar sakte hain.'
+            : 'Apne username aur password se login karein aur apni study progress dobara access karein.'}
         </p>
       </div>
 
@@ -183,7 +183,7 @@ export default function AuthView({
               ? 'Account ban raha hai…'
               : 'Login ho raha hai…'
             : mode === 'register'
-              ? 'Register & Save Progress'
+              ? 'Create account'
               : 'Login'}
         </button>
       </form>
@@ -201,7 +201,7 @@ export default function AuthView({
       </button>
 
       <div className="auth-footnote">
-        <span>Logged in rehne ke liye aapka session device par safe rehta hai.</span>
+        <span>Apna account use karke apni study progress dobara access karein.</span>
         {!isModal && onSkipGuest && (
           <button type="button" className="text-button auth-guest-link" onClick={onSkipGuest} disabled={busy}>
             Abhi guest mode mein dekhein →
@@ -227,3 +227,4 @@ export default function AuthView({
     </div>
   );
 }
+

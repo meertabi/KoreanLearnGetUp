@@ -10,7 +10,7 @@ const app = express();
 const isProduction = process.env.NODE_ENV === 'production';
 const port = Number(process.env.PORT) || 3000;
 const apiKey = process.env.A2AGENT_API_KEY || '';
-const a2AgentBaseUrl = 'https://api.a2agent.me/v1';
+const a2AgentBaseUrl = (process.env.A2AGENT_BASE_URL || 'https://api.a2agent.me/v1').replace(/\/$/, '');
 const defaultModel = 'MiniMax-M3.1-Flash';
 const fallbackModels = ['deepseek-v4.1-flash-1214', 'qwen3.6-flash'];
 const allowedModels = new Set(aiModels.map((model) => model.id));
@@ -102,7 +102,7 @@ app.post('/api/ai/tutor', async (req, res) => {
     return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
   }
   if (!apiKey) {
-    return res.status(503).json({ error: 'A2AGENT_API_KEY is not configured on the server. Add it in Settings → Secrets.' });
+    return res.status(503).json({ error: 'The Korean tutor is not configured yet. Please try again later.' });
   }
   const requestedModel = typeof req.body?.model === 'string' ? req.body.model : defaultModel;
   if (!allowedModels.has(requestedModel)) {
@@ -159,3 +159,4 @@ if (isProduction) {
 app.listen(port, '0.0.0.0', () => {
   console.log(`Korean EPS Academy listening on http://0.0.0.0:${port} (${isProduction ? 'production' : 'development'})`);
 });
+

@@ -9,10 +9,11 @@ import {
   resources,
   dailyPlan,
   interviewPhrases,
-  aiModels,
   oerModules,
 } from './data.js';
 import AuthView from './AuthView.jsx';
+import AnkiStudio from './AnkiStudio.jsx';
+import { ANKI_STORAGE_KEY, DEFAULT_ANKI_STATE, normalizeAnkiState } from './anki.js';
 import {
   auth,
   awaitPendingRegistration,
@@ -35,6 +36,7 @@ const NAV_ITEMS = [
   { id: 'lessons', label: 'Lessons', icon: 'book', path: 'lessons' },
   { id: 'daily', label: '56-day plan', icon: 'calendar', path: 'daily' },
   { id: 'practice', label: 'Practice', icon: 'target', path: 'practice' },
+  { id: 'anki', label: 'My Anki', icon: 'layers', path: 'anki' },
   { id: 'interview', label: 'Interview', icon: 'hardhat', path: 'interview' },
   { id: 'tutor', label: 'AI Tutor', icon: 'sparkles', path: 'tutor' },
   { id: 'roadmap', label: '8-week map', icon: 'calendar', path: 'roadmap' },
@@ -58,6 +60,11 @@ const DEFAULT_PROGRESS = {
   knownCards: [],
 };
 
+function reportError(message, error) {
+  const code = typeof error?.code === 'string' ? error.code.slice(0, 80) : '';
+  console.error(message, { code });
+}
+
 function dateKey(date = new Date()) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -68,7 +75,14 @@ function dateKey(date = new Date()) {
 function readStored(key, fallback) {
   try {
     const value = window.localStorage.getItem(key);
-    return value ? { ...fallback, ...JSON.parse(value) } : fallback;
+    if (!value) return fallback;
+    const parsed = JSON.parse(value);
+    if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
+      const canMerge = parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+      return canMerge ? { ...fallback, ...parsed } : fallback;
+    }
+    if (fallback === null) return parsed ?? fallback;
+    return typeof parsed === typeof fallback ? parsed : fallback;
   } catch {
     return fallback;
   }
@@ -76,7 +90,13 @@ function readStored(key, fallback) {
 
 function useStoredState(key, fallback) {
   const [value, setValue] = useState(() => readStored(key, fallback));
+  const previousKey = useRef(key);
   useEffect(() => {
+    if (previousKey.current !== key) {
+      previousKey.current = key;
+      setValue(readStored(key, fallback));
+      return;
+    }
     try {
       window.localStorage.setItem(key, JSON.stringify(value));
     } catch {
@@ -198,7 +218,7 @@ function Topbar({ view, theme, cycleTheme, navigate, progress, user, profile, on
 
 function BottomNav({ view, navigate }) {
   return <nav className="bottom-nav" aria-label="Mobile navigation">
-    {NAV_ITEMS.map(item => <button key={item.id} className={view === item.id || (view === 'lesson' && item.id === 'lessons') ? 'active' : ''} onClick={() => navigate(item.path)}><Icon name={item.icon} size={21} /><span>{{ '8-week map': 'Map', '56-day plan': '56 days', 'AI Tutor': 'AI Tutor', 'Interview': 'Interview' }[item.label] || item.label}</span></button>)}
+    {NAV_ITEMS.map(item => <button key={item.id} className={view === item.id || (view === 'lesson' && item.id === 'lessons') ? 'active' : ''} onClick={() => navigate(item.path)}><Icon name={item.icon} size={21} /><span>{{ '8-week map': 'Map', '56-day plan': '56 days', 'AI Tutor': 'AI Tutor', 'Interview': 'Interview', 'My Anki': 'Anki' }[item.label] || item.label}</span></button>)}
   </nav>;
 }
 
@@ -266,7 +286,7 @@ function Dashboard({ progress, settings, navigate, openWord }) {
       </section>
     </div>
 
-    <section className="vocab-strip-section"><div className="dashboard-section-heading"><div><div className="eyebrow">QUICK REVIEW</div><h2>Aaj ke construction words</h2></div><button className="text-button" onClick={() => navigate('practice')}>Flashcards <Icon name="arrow" size={16} /></button></div><div className="vocab-chips">{dailyWords.map(word => <button key={word.ko} className="vocab-chip glass" onClick={() => openWord(word)}><span className="chip-korean">{word.ko}</span><span>{word.roman}</span><small>{word.english}</small></button>)}</div></section>
+    <section className="vocab-strip-section"><div className="dashboard-section-heading"><div><div className="eyebrow">QUICK REVIEW</div><h2>Aaj ke construction words</h2></div><button className="text-button" onClick={() => navigate('anki')}>My Anki <Icon name="arrow" size={16} /></button></div><div className="vocab-chips">{dailyWords.map(word => <button key={word.ko} className="vocab-chip glass" onClick={() => openWord(word)}><span className="chip-korean">{word.ko}</span><span>{word.roman}</span><small>{word.english}</small></button>)}</div></section>
   </div>;
 }
 
@@ -386,33 +406,8 @@ function QuizRunner({ session, onExit, onRestart, onFinish, speak }) {
     </section></div>;
 }
 
-function Flashcards({ progress, onKnown, notify }) {
-  const [category, setCategory] = useState('All');
-  const [index, setIndex] = useState(0);
-  const [flipped, setFlipped] = useState(false);
-  const categories = ['All', ...new Set(vocabulary.map(word => word.category))];
-  const deck = category === 'All' ? vocabulary : vocabulary.filter(word => word.category === category);
-  const card = deck[Math.min(index, deck.length - 1)] || vocabulary[0];
-  const known = progress.knownCards || [];
-  const move = direction => { setIndex((index + direction + deck.length) % deck.length); setFlipped(false); };
-  const markKnown = value => { onKnown(card.ko, value); notify(value ? `${card.ko} known cards mein add hua` : `${card.ko} review deck mein rahega`); move(1); };
-  const exportCsv = () => {
-    const rows = [['Korean', 'Romanization', 'Urdu', 'English', 'Category'], ...deck.map(word => [word.ko, word.roman, word.urdu, word.english, word.category])];
-    const csv = rows.map(row => row.map(cell => `"${String(cell).replaceAll('"', '""')}"`).join(',')).join('\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a'); link.href = url; link.download = 'korean-eps-flashcards.csv'; link.click(); URL.revokeObjectURL(url);
-    notify('Flashcards CSV download ho gayi');
-  };
-  return <div className="view"><PageHeader eyebrow="SPACED REVIEW" title="Flashcards" description="Korean word dekho, phir card flip karke Urdu aur English meaning yaad karo." action={<button className="btn btn-secondary" onClick={exportCsv}><Icon name="download" size={17} /> Export CSV</button>} />
-    <div className="filter-row">{categories.map(item => <button key={item} className={category === item ? 'active' : ''} onClick={() => { setCategory(item); setIndex(0); setFlipped(false); }}>{item}</button>)}</div>
-    <div className="flashcard-layout"><div><button className={`flashcard ${flipped ? 'flipped' : ''}`} onClick={() => setFlipped(!flipped)} aria-label="Flip flashcard"><span className="flashcard-top"><span className="status-badge">{card.category}</span><span>{flipped ? 'MEANING' : 'TAP TO FLIP'}</span></span><span className="flashcard-content">{!flipped ? <><strong className="flashcard-korean">{card.ko}</strong><span className="flashcard-roman">{card.roman}</span></> : <><strong className="flashcard-urdu">{card.urdu}</strong><span className="flashcard-english">{card.english}</span></>}</span><span className="flashcard-bottom"><Icon name="rotate" size={16} /> {flipped ? 'Word par wapas jayein' : 'Click karke meaning dekhein'}</span></button><div className="flashcard-controls"><button className="icon-btn" onClick={() => move(-1)} aria-label="Previous card"><Icon name="back" /></button><span>{Math.min(index + 1, deck.length)} / {deck.length}</span><button className="icon-btn" onClick={() => move(1)} aria-label="Next card"><Icon name="arrow" /></button></div></div>
-      <aside className="glass flashcard-side"><span className="eyebrow">REVIEW STATUS</span><h3>{known.length} known words</h3><p>Known cards ko agle din dobara review karein. Sirf yaad rakhne ke bajaye bolne ki practice bhi zaroori hai.</p><div className="flashcard-actions"><button className="btn btn-secondary" onClick={() => markKnown(false)}><Icon name="rotate" size={17} /> Phir dekhein</button><button className="btn btn-primary" onClick={() => markKnown(true)}><Icon name="check" size={17} /> Yaad tha</button></div><div className="info-banner compact"><Icon name="headphones" /><div><strong>Audio bhi suno</strong><p>Word par click karke pronunciation practice karein.</p></div></div></aside>
-    </div></div>;
-}
-
-function Practice({ progress, navigate, speak, onFinishQuiz, onKnown, notify }) {
+function Practice({ progress, navigate, speak, onFinishQuiz }) {
   const [session, setSession] = useState(null);
-  const [cardsOpen, setCardsOpen] = useState(false);
   const startQuiz = type => {
     const selectedQuestions = type === 'all' ? practiceQuestions : practiceQuestions.filter(question => question.type === type);
     const questions = prepareQuestions(selectedQuestions);
@@ -424,9 +419,8 @@ function Practice({ progress, navigate, speak, onFinishQuiz, onKnown, notify }) 
     onFinishQuiz(score);
   };
   if (session) return <QuizRunner key={session.id} session={session} onExit={() => setSession(null)} onRestart={() => startQuiz(session.type)} onFinish={finishQuiz} speak={speak} />;
-  if (cardsOpen) return <Flashcards progress={progress} onKnown={onKnown} notify={notify} />;
-  return <div className="view"><PageHeader eyebrow="PRACTICE LAB" title="Practice banaiye aapki strength" description="20 reading + 20 listening original practice questions, timed full mock aur flashcards." action={<span className="header-count">{practiceQuestions.length} questions</span>} />
-    <div className="practice-grid"><button className="practice-option glass" onClick={() => startQuiz('reading')}><span className="practice-option-icon blue"><Icon name="book" size={25} /></span><span className="eyebrow">READING</span><h3>Reading drills</h3><p>Signs, sentences aur short text par 20 original questions · 25 min.</p><span className="practice-option-footer">20 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => startQuiz('listening')}><span className="practice-option-icon purple"><Icon name="headphones" size={25} /></span><span className="eyebrow">LISTENING</span><h3>Listening drills</h3><p>Browser audio ke saath 20 short conversations · 25 min.</p><span className="practice-option-footer">20 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option featured glass" onClick={() => startQuiz('all')}><span className="practice-option-icon orange"><Icon name="target" size={25} /></span><span className="eyebrow">FULL EPS MOCK</span><h3>40-question mock</h3><p>20 reading + 20 listening ka timed mix. Official format ke mutabiq 50 minutes.</p><span className="practice-option-footer">50 min timer <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => setCardsOpen(true)}><span className="practice-option-icon green"><Icon name="layers" size={25} /></span><span className="eyebrow">FLASHCARDS</span><h3>Word review</h3><p>{vocabulary.length} daily, work, safety aur civil words.</p><span className="practice-option-footer">Open deck <Icon name="arrow" size={17} /></span></button></div>
+  return <div className="view"><PageHeader eyebrow="PRACTICE LAB" title="Practice banaiye aapki strength" description="20 reading + 20 listening original practice questions, timed full mock. Word review ab My Anki mein hai." action={<span className="header-count">{practiceQuestions.length} questions</span>} />
+    <div className="practice-grid"><button className="practice-option glass" onClick={() => startQuiz('reading')}><span className="practice-option-icon blue"><Icon name="book" size={25} /></span><span className="eyebrow">READING</span><h3>Reading drills</h3><p>Signs, sentences aur short text par 20 original questions · 25 min.</p><span className="practice-option-footer">20 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => startQuiz('listening')}><span className="practice-option-icon purple"><Icon name="headphones" size={25} /></span><span className="eyebrow">LISTENING</span><h3>Listening drills</h3><p>Browser audio ke saath 20 short conversations · 25 min.</p><span className="practice-option-footer">20 questions <Icon name="arrow" size={17} /></span></button><button className="practice-option featured glass" onClick={() => startQuiz('all')}><span className="practice-option-icon orange"><Icon name="target" size={25} /></span><span className="eyebrow">FULL EPS MOCK</span><h3>40-question mock</h3><p>20 reading + 20 listening ka timed mix. Official format ke mutabiq 50 minutes.</p><span className="practice-option-footer">50 min timer <Icon name="arrow" size={17} /></span></button><button className="practice-option glass" onClick={() => navigate('anki')}><span className="practice-option-icon green"><Icon name="layers" size={25} /></span><span className="eyebrow">MY ANKI</span><h3>Word review</h3><p>53 academy words + 5,671 Tano/NIKL words, decks aur import tools.</p><span className="practice-option-footer">Open Anki workspace <Icon name="arrow" size={17} /></span></button></div>
     <div className="practice-bottom-grid"><section className="glass score-card"><div className="card-heading"><div><span className="eyebrow">YOUR PROGRESS</span><h3>Best full mock score</h3></div><ProgressRing value={progress.quizBest || 0} size={82} label="best" /></div><p>Har attempt ke baad score save hota hai. Galat questions ka explanation dobara padhein.</p><button className="text-button" onClick={() => startQuiz('all')}>Mock test shuru karein <Icon name="arrow" size={16} /></button></section><section className="glass official-note"><span className="focus-icon"><Icon name="shield" size={22} /></span><div><span className="eyebrow">IMPORTANT</span><h3>Official practice bhi zaroori</h3><p>Is website ke questions original learning practice hain; options Roman Urdu/English mein hain. Real exam format ke liye HRD Korea ke official open tests use karein.</p><button className="text-button" onClick={() => navigate('resources')}>Official resources <Icon name="external" size={15} /></button></div></section></div>
   </div>;
 }
@@ -535,7 +529,6 @@ function Interview({ speak, notify }) {
 }
 
 function AITutor({ notify, userInitial = 'L' }) {
-  const [model, setModel] = useState(aiModels[0].id);
   const [messages, setMessages] = useState([{ role: 'assistant', content: 'Assalam-o-alaikum! Main aapka Korean tutor hoon. Hangul, grammar, construction words ya interview — kya practice karein? Roman Urdu mein bhi pooch sakte hain.' }]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -547,28 +540,29 @@ function AITutor({ notify, userInitial = 'L' }) {
     const nextMessages = [...messages, { role: 'user', content: clean }];
     setMessages(nextMessages); setInput(''); setLoading(true);
     try {
-      const response = await fetch('/api/ai/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, messages: nextMessages }) });
+      const response = await fetch('/api/ai/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: nextMessages }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Tutor abhi available nahi hai');
-      setMessages([...nextMessages, { role: 'assistant', content: data.reply, model: data.model }]);
-      if (data.fallback) notify(`Default model unavailable tha; ${data.model} use kiya gaya`);
+      setMessages([...nextMessages, { role: 'assistant', content: data.reply }]);
+      if (data.fallback) notify('Pehla model unavailable tha; doosra study partner use kiya gaya');
     } catch (error) {
-      setMessages([...nextMessages, { role: 'assistant', content: `Maaf kijiye, abhi tutor connect nahi ho paya. ${error.message} Settings → Secrets mein A2AGENT_API_KEY check karein.` }]);
+      reportError('Tutor request failed:', error);
+      setMessages([...nextMessages, { role: 'assistant', content: 'Maaf kijiye, abhi tutor available nahi hai. Dobara try karein.' }]);
     } finally { setLoading(false); }
   };
   const quickPrompts = ['Hangul samjhaiye', 'Rebar ke 5 words dijiye', 'Mock interview shuru karein', 'Urdu mein grammar samjhaiye'];
-  return <div className="view tutor-view"><PageHeader eyebrow="SERVER-SIDE AI TUTOR" title="Aapka Korean study partner" description="Roman Urdu, English ya simple Korean mein poochhein. AI key server par secure rahti hai." action={<span className="header-count"><Icon name="lock" size={14} /> Secret protected</span>} />
-    <div className="tutor-layout"><section className="glass tutor-chat"><div className="tutor-chat-top"><div><span className="status-dot" /><strong>Korean EPS Tutor</strong><small>{model}</small></div><button className="text-button" onClick={() => setMessages([{ role: 'assistant', content: 'Naya chat shuru. Hangul, grammar, construction words ya interview — kya practice karein?' }])}><Icon name="rotate" size={15} /> Naya chat</button></div><div className="chat-messages" aria-live="polite">{messages.map((message, messageIndex) => <div key={messageIndex} className={`chat-message ${message.role}`}><span className="chat-avatar">{message.role === 'assistant' ? '한' : userInitial}</span><div><p>{message.content}</p>{message.model && <small>{message.model}</small>}</div></div>)}{loading && <div className="chat-message assistant"><span className="chat-avatar">한</span><div className="typing">Tutor soch raha hai…</div></div>}<div ref={chatEndRef} /></div><div className="quick-prompts">{quickPrompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={loading}>{prompt}</button>)}</div><form className="chat-composer" onSubmit={event => { event.preventDefault(); send(); }}><textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} placeholder="Apna sawal likhein…" rows={2} aria-label="Message AI tutor" /><button className="btn btn-primary" type="submit" disabled={!input.trim() || loading}><Icon name="send" size={18} /> Bhejiye</button></form></section>
-      <aside className="tutor-side"><section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">MODEL</span><h3>Tutor configuration</h3></div><Icon name="settings" /></div><label className="model-label" htmlFor="tutor-model">AI model</label><select id="tutor-model" value={model} onChange={event => setModel(event.target.value)}>{aiModels.map(item => <option key={item.id} value={item.id}>{item.label} — {item.id}</option>)}</select><p className="settings-note">Default: <strong>MiniMax-M3.1-Flash</strong>. Fallbacks: <strong>deepseek-v4.1-flash-1214</strong> aur <strong>qwen3.6-flash</strong>. Model availability aur Korean quality test karni zaruri hai.</p></section><section className="glass settings-card"><span className="eyebrow">HOW IT WORKS</span><h3>Safe by design</h3><div className="goal-check"><Icon name="lock" size={15} /> Key sirf server environment variable</div><div className="goal-check"><Icon name="check" size={15} /> Browser sirf /api/ai/tutor call karta hai</div><div className="goal-check"><Icon name="check" size={15} /> Koi key chat ya page source mein nahi</div><p className="settings-note">AI jawab practice support hai, official HRD material nahi. Score, passing, selection ya visa ki guarantee nahi hai.</p></section></aside></div>
+  return <div className="view tutor-view"><PageHeader eyebrow="AI TUTOR" title="Aapka Korean study partner" description="Roman Urdu, English ya simple Korean mein poochhein. Hangul, grammar aur interview practice karein." />
+    <div className="tutor-layout"><section className="glass tutor-chat"><div className="tutor-chat-top"><div><span className="status-dot" /><strong>Korean EPS Tutor</strong><small>Apna sawal yahan likhein</small></div><button className="text-button" onClick={() => setMessages([{ role: 'assistant', content: 'Naya chat shuru. Hangul, grammar, construction words ya interview — kya practice karein?' }])}><Icon name="rotate" size={15} /> Naya chat</button></div><div className="chat-messages" aria-live="polite">{messages.map((message, messageIndex) => <div key={messageIndex} className={`chat-message ${message.role}`}><span className="chat-avatar">{message.role === 'assistant' ? '한' : userInitial}</span><div><p>{message.content}</p></div></div>)}{loading && <div className="chat-message assistant"><span className="chat-avatar">한</span><div className="typing">Tutor soch raha hai…</div></div>}<div ref={chatEndRef} /></div><div className="quick-prompts">{quickPrompts.map(prompt => <button key={prompt} onClick={() => send(prompt)} disabled={loading}>{prompt}</button>)}</div><form className="chat-composer" onSubmit={event => { event.preventDefault(); send(); }}><textarea value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} placeholder="Apna sawal likhein…" rows={2} aria-label="Message AI tutor" /><button className="btn btn-primary" type="submit" disabled={!input.trim() || loading}><Icon name="send" size={18} /> Bhejiye</button></form></section>
+</div>
   </div>;
 }
 
-function Settings({ theme, setTheme, settings, setSettings, progress, onReset, user, profile, onOpenAuth, onLogout }) {
+function Settings({ theme, setTheme, settings, setSettings, progress, ankiState, onReset, user, profile, onOpenAuth, onLogout }) {
   const displayName = profile?.username || user?.displayName || 'Learner';
   const initial = (displayName.trim().charAt(0) || 'L').toUpperCase();
-  return <div className="view"><PageHeader eyebrow="PREFERENCES" title="Settings" description={user ? 'Aapka progress cloud mein automatically save ho raha hai.' : 'Apna experience personalize karein. Cloud backup ke liye login karein.'} />
+  return <div className="view"><PageHeader eyebrow="PREFERENCES" title="Settings" description={user ? 'Apna progress apne account mein save hai.' : 'Apna experience personalize karein. Apna account bana kar progress save karein.'} />
     <div className="settings-layout">
-      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">ACCOUNT & CLOUD SYNC</span><h3>{user ? 'Signed in' : 'Guest mode'}</h3></div><Icon name="shield" /></div>
+      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">ACCOUNT & PROGRESS</span><h3>{user ? 'Apna account' : 'Guest mode'}</h3></div><Icon name="shield" /></div>
         {user ? (
           <>
             <div className="account-summary-row">
@@ -576,12 +570,12 @@ function Settings({ theme, setTheme, settings, setSettings, progress, onReset, u
                 <span className="account-avatar-lg">{initial}</span>
                 <div>
                   <strong>{displayName}</strong>
-                  <small>Progress hamesha cloud mein safe hai</small>
+                  <small>Apna progress apne account mein save hai</small>
                 </div>
               </div>
             </div>
             <button className="btn btn-secondary btn-full" onClick={onLogout}>Log out</button>
-            <p className="settings-note">Jab tak aap log out nahi karte, aap is device par logged in rahenge.</p>
+            <p className="settings-note">Apne account se apni study progress dobara access kar sakte hain.</p>
           </>
         ) : (
           <>
@@ -592,7 +586,7 @@ function Settings({ theme, setTheme, settings, setSettings, progress, onReset, u
       </section>
       <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">APPEARANCE</span><h3>Theme</h3></div><Icon name="sun" /></div><div className="theme-options">{THEMES.map(item => <button key={item.id} className={theme === item.id ? 'active' : ''} onClick={() => setTheme(item.id)}><span className={`theme-preview ${item.id}`}><i /><i /><i /></span><span><Icon name={item.icon} size={17} />{item.label}</span>{theme === item.id && <Icon name="check" size={16} />}</button>)}</div></section>
       <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">STUDY PLAN</span><h3>Daily goal</h3></div><Icon name="clock" /></div><div className="setting-row"><div><strong>Minutes per day</strong><p>Dashboard mein aapka daily rhythm update hoga.</p></div><select value={settings.dailyGoal} onChange={event => setSettings({ ...settings, dailyGoal: Number(event.target.value) })}><option value={30}>30 min</option><option value={45}>45 min</option><option value={60}>60 min</option></select></div><div className="setting-row"><div><strong>Romanization</strong><p>Korean words ke neeche roman spelling dikhayein.</p></div><button className={`toggle ${settings.showRomanization ? 'on' : ''}`} onClick={() => setSettings({ ...settings, showRomanization: !settings.showRomanization })} aria-pressed={settings.showRomanization}><span /></button></div><div className="setting-row"><div><strong>Urdu translations</strong><p>Lessons mein Urdu meanings dikhayein.</p></div><button className={`toggle ${settings.showUrdu ? 'on' : ''}`} onClick={() => setSettings({ ...settings, showUrdu: !settings.showUrdu })} aria-pressed={settings.showUrdu}><span /></button></div></section>
-      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">YOUR DATA</span><h3>Progress</h3></div><Icon name="layers" /></div><div className="data-stats"><div><strong>{(progress.completed || []).length}</strong><span>lessons complete</span></div><div><strong>{progress.minutes || 0}</strong><span>minutes studied</span></div><div><strong>{(progress.knownCards || []).length}</strong><span>known cards</span></div></div><button className="btn btn-danger" onClick={onReset}><Icon name="trash" size={17} /> Reset all progress</button><p className="settings-note">{user ? 'Is se aapke cloud account ka progress reset hoga.' : 'Is se lessons, streak, quiz score aur flashcard status reset honge.'}</p></section>
+      <section className="glass settings-card"><div className="card-heading"><div><span className="eyebrow">YOUR DATA</span><h3>Progress</h3></div><Icon name="layers" /></div><div className="data-stats"><div><strong>{(progress.completed || []).length}</strong><span>lessons complete</span></div><div><strong>{progress.minutes || 0}</strong><span>minutes studied</span></div><div><strong>{Object.keys(ankiState?.reviews || {}).length}</strong><span>Anki reviews</span></div></div><button className="btn btn-danger" onClick={onReset}><Icon name="trash" size={17} /> Reset all progress</button><p className="settings-note">Is se lessons, streak, quiz score aur Anki reviews reset honge. Apne decks aur cards rahenge.</p></section>
       <section className="glass settings-card about-card"><span className="brand-mark"><span>한</span><i /></span><div><span className="eyebrow">ABOUT THIS APP</span><h3>Korean EPS Academy</h3><p>Roman Urdu interface ke saath beginner-friendly 8-week plan. Official test rules, dates aur eligibility ke liye hamesha HRD Korea / OEC notices verify karein.</p><p className="settings-note">Practice questions original learning material hain — official EPS-TOPIK exam questions nahi.</p></div></section>
     </div>
   </div>;
@@ -617,6 +611,8 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState(null);
+  const ankiStorageKey = user ? `eps-anki-${user.uid}` : ANKI_STORAGE_KEY;
+  const [ankiState, setAnkiState] = useStoredState(ankiStorageKey, DEFAULT_ANKI_STATE);
   const [profile, setProfile] = useState(null);
   const [cloudReady, setCloudReady] = useState(false);
   const [guestMode, setGuestMode] = useState(false);
@@ -723,10 +719,10 @@ export default function App() {
             }
           }
         } catch (error) {
-          console.error('Failed to sync user profile/progress:', error);
+          reportError('Failed to sync user profile/progress:', error);
           if (active) {
             setCloudReady(false);
-            notify('Cloud sync temporary unavailable hai — local backup active hai.');
+            notify('Progress save temporary unavailable hai — is device par backup rahega.');
           }
         }
       });
@@ -743,7 +739,6 @@ export default function App() {
   const activeUid = user?.uid;
   useEffect(() => {
     if (!authReady || !activeUid || !cloudReady) return undefined;
-    const progressPath = `users/${activeUid}/progress/state`;
     const progressRef = doc(db, 'users', activeUid, 'progress', 'state');
 
     const unsubscribe = onSnapshot(
@@ -757,7 +752,7 @@ export default function App() {
         setProgressState(remote);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, progressPath);
+        handleFirestoreError(error, OperationType.GET);
       },
     );
 
@@ -779,8 +774,8 @@ export default function App() {
           lastSyncedFingerprintRef.current = latestFp;
         })
         .catch((error) => {
-          console.error('Progress sync failed:', error);
-          notify('Progress save nahi ho saka — connection check karein.');
+          reportError('Progress sync failed:', error);
+          notify('Progress save nahi ho saka — dobara try karein.');
         });
     }, 1000);
 
@@ -792,7 +787,7 @@ export default function App() {
     setThemeState(safe);
     if (activeUid && cloudReady) {
       saveUserProfile(activeUid, { theme: safe }).catch((error) => {
-        console.error('Theme sync failed:', error);
+        reportError('Theme sync failed:', error);
       });
     }
   };
@@ -802,7 +797,7 @@ export default function App() {
     setSettingsState(safe);
     if (activeUid && cloudReady) {
       saveUserProfile(activeUid, safe).catch((error) => {
-        console.error('Settings sync failed:', error);
+        reportError('Settings sync failed:', error);
       });
     }
   };
@@ -882,15 +877,10 @@ export default function App() {
     if (nextValue) markStudying(5);
     notify(nextValue ? `Day ${day} complete — achhi consistency!` : `Day ${day} pending mark hua`);
   };
-  const updateKnown = (ko, value) => {
-    setProgress(previous => {
-      const current = previous.knownCards || [];
-      return { ...previous, knownCards: value ? [...new Set([...current, ko])] : current.filter(item => item !== ko) };
-    });
-  };
   const resetProgress = () => {
-    if (window.confirm('Poora progress reset karna hai? Isse lessons, streak aur scores clear honge.')) {
+    if (window.confirm('Poora progress reset karna hai? Isse lessons, streak, scores aur Anki reviews clear honge; decks aur cards rahenge.')) {
       setProgress(DEFAULT_PROGRESS);
+      setAnkiState(previous => normalizeAnkiState({ ...previous, reviews: {}, newCardLog: {} }));
       notify('Progress reset ho gayi');
     }
   };
@@ -901,7 +891,7 @@ export default function App() {
       setGuestMode(false);
       notify('Logged out successfully');
     } catch (error) {
-      console.error('Logout error:', error);
+      reportError('Logout error:', error);
       notify('Log out nahi ho saka. Dobara try karein.');
     }
   };
@@ -948,12 +938,13 @@ export default function App() {
   if (view === 'lesson') content = <LessonDetail id={param} progress={progress} navigate={navigate} openWord={openWord} speak={speak} settings={settings} onToggleComplete={toggleComplete} />;
   else if (view === 'lessons') content = <Lessons progress={progress} navigate={navigate} />;
   else if (view === 'daily') content = <DailyPlan progress={progress} navigate={navigate} onToggleDay={toggleDay} speak={speak} settings={settings} />;
-  else if (view === 'practice') content = <Practice progress={progress} navigate={navigate} speak={speak} onFinishQuiz={score => setProgress(previous => ({ ...previous, quizBest: Math.max(previous.quizBest || 0, score) }))} onKnown={updateKnown} notify={notify} />;
+  else if (view === 'practice') content = <Practice progress={progress} navigate={navigate} speak={speak} onFinishQuiz={score => setProgress(previous => ({ ...previous, quizBest: Math.max(previous.quizBest || 0, score) }))} />;
+  else if (view === 'anki') content = <AnkiStudio state={ankiState} onChange={setAnkiState} notify={notify} speak={speak} Icon={Icon} />;
   else if (view === 'interview') content = <Interview speak={speak} notify={notify} />;
   else if (view === 'tutor') content = <AITutor notify={notify} userInitial={userInitial} />;
   else if (view === 'roadmap') content = <Roadmap progress={progress} navigate={navigate} onToggleWeek={toggleWeek} />;
   else if (view === 'resources') content = <Resources />;
-  else if (view === 'settings') content = <Settings theme={theme} setTheme={setTheme} settings={settings} setSettings={setSettings} progress={progress} onReset={resetProgress} user={user} profile={profile} onOpenAuth={() => setAuthModalOpen(true)} onLogout={handleLogout} />;
+  else if (view === 'settings') content = <Settings theme={theme} setTheme={setTheme} settings={settings} setSettings={setSettings} progress={progress} ankiState={ankiState} onReset={resetProgress} user={user} profile={profile} onOpenAuth={() => setAuthModalOpen(true)} onLogout={handleLogout} />;
   else content = <Dashboard progress={progress} settings={settings} navigate={navigate} openWord={openWord} />;
 
   return <div className="app-shell">
@@ -967,3 +958,4 @@ export default function App() {
     <div className="sr-only" aria-live="polite">Plan progress {planPercent} percent</div>
   </div>;
 }
+
